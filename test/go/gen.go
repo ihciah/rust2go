@@ -63,6 +63,11 @@ typedef struct OptionalRef {
   struct ListRef optional;
 } OptionalRef;
 
+typedef struct OverAlignedRef {
+  uint32_t id;
+  uint8_t tag;
+} OverAlignedRef;
+
 typedef struct PMFriendRequestRef {
   uint32_t user_id;
   struct ListRef token;
@@ -82,6 +87,12 @@ typedef struct PreserveStructAttrsRequestRef {
 typedef struct PreserveStructAttrsResponseRef {
   bool Success;
 } PreserveStructAttrsResponseRef;
+
+typedef struct ReorderedRef {
+  uint8_t kind;
+  uint32_t size;
+  uint8_t flag;
+} ReorderedRef;
 
 typedef struct QueueMeta {
     uintptr_t buffer_ptr;
@@ -122,6 +133,8 @@ type TestCall interface {
 	oneway_ping(user *User)
 	oneway_ping_count() uint
 	optional_test(optional *Optional) Optional
+	describe_lists(reordered *[]Reordered, over_aligned *[]OverAligned, references *[]Reordered) string
+	over_aligned_list() []OverAligned
 	preserve_struct_attrs_test(data *PreserveStructAttrsRequest) PreserveStructAttrsResponse
 	get_balance(req *BalanceRequest) BalanceResponse
 	transfer(from *uint64, to *uint64) uint64
@@ -235,6 +248,29 @@ func CTestCall_optional_test(optional C.OptionalRef, slot *C.void, cb *C.void) {
 	_new_optional := newOptional(optional)
 	resp := TestCallImpl.optional_test(&_new_optional)
 	resp_ref, buffer := cvt_ref(cntOptional, refOptional)(&resp)
+	asmcall.CallFuncG0P2(unsafe.Pointer(cb), unsafe.Pointer(&resp_ref), unsafe.Pointer(slot))
+	runtime.KeepAlive(resp_ref)
+	runtime.KeepAlive(resp)
+	runtime.KeepAlive(buffer)
+}
+
+//export CTestCall_describe_lists
+func CTestCall_describe_lists(reordered C.ListRef, over_aligned C.ListRef, references C.ListRef, slot *C.void, cb *C.void) {
+	_new_reordered := new_list_mapper_primitive(newReordered)(reordered)
+	_new_over_aligned := new_list_mapper_primitive(newOverAligned)(over_aligned)
+	_new_references := new_list_mapper_primitive(newReordered)(references)
+	resp := TestCallImpl.describe_lists(&_new_reordered, &_new_over_aligned, &_new_references)
+	resp_ref, buffer := cvt_ref(cntString, refString)(&resp)
+	asmcall.CallFuncG0P2(unsafe.Pointer(cb), unsafe.Pointer(&resp_ref), unsafe.Pointer(slot))
+	runtime.KeepAlive(resp_ref)
+	runtime.KeepAlive(resp)
+	runtime.KeepAlive(buffer)
+}
+
+//export CTestCall_over_aligned_list
+func CTestCall_over_aligned_list(slot *C.void, cb *C.void) {
+	resp := TestCallImpl.over_aligned_list()
+	resp_ref, buffer := cvt_ref(cnt_list_mapper_primitive(cntOverAligned), ref_list_mapper_primitive(refOverAligned))(&resp)
 	asmcall.CallFuncG0P2(unsafe.Pointer(cb), unsafe.Pointer(&resp_ref), unsafe.Pointer(slot))
 	runtime.KeepAlive(resp_ref)
 	runtime.KeepAlive(resp)
@@ -708,6 +744,68 @@ func cntOptional(s *Optional, cnt *uint) [0]C.OptionalRef {
 func refOptional(p *Optional, buffer *[]byte) C.OptionalRef {
 	return C.OptionalRef{
 		optional: ref_list_mapper(refString)(&p.optional, buffer),
+	}
+}
+
+type Reordered struct {
+	kind uint8
+	size uint32
+	flag uint8
+}
+
+func newReordered(p C.ReorderedRef) Reordered {
+	return Reordered{
+		kind: newC_uint8_t(p.kind),
+		size: newC_uint32_t(p.size),
+		flag: newC_uint8_t(p.flag),
+	}
+}
+func ownReordered(p C.ReorderedRef) Reordered {
+	return Reordered{
+		kind: newC_uint8_t(p.kind),
+		size: newC_uint32_t(p.size),
+		flag: newC_uint8_t(p.flag),
+	}
+}
+func cntReordered(s *Reordered, cnt *uint) [0]C.ReorderedRef {
+	_ = s
+	_ = cnt
+	return [0]C.ReorderedRef{}
+}
+func refReordered(p *Reordered, buffer *[]byte) C.ReorderedRef {
+	return C.ReorderedRef{
+		kind: refC_uint8_t(&p.kind, buffer),
+		size: refC_uint32_t(&p.size, buffer),
+		flag: refC_uint8_t(&p.flag, buffer),
+	}
+}
+
+type OverAligned struct {
+	id  uint32
+	tag uint8
+}
+
+func newOverAligned(p C.OverAlignedRef) OverAligned {
+	return OverAligned{
+		id:  newC_uint32_t(p.id),
+		tag: newC_uint8_t(p.tag),
+	}
+}
+func ownOverAligned(p C.OverAlignedRef) OverAligned {
+	return OverAligned{
+		id:  newC_uint32_t(p.id),
+		tag: newC_uint8_t(p.tag),
+	}
+}
+func cntOverAligned(s *OverAligned, cnt *uint) [0]C.OverAlignedRef {
+	_ = s
+	_ = cnt
+	return [0]C.OverAlignedRef{}
+}
+func refOverAligned(p *OverAligned, buffer *[]byte) C.OverAlignedRef {
+	return C.OverAlignedRef{
+		id:  refC_uint32_t(&p.id, buffer),
+		tag: refC_uint8_t(&p.tag, buffer),
 	}
 }
 

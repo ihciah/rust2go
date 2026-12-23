@@ -158,6 +158,15 @@ func (d *Demo) optional_test(optional *Optional) Optional {
 	}
 }
 
+// Names the fields, so that a value read from the wrong place shows up.
+func (d *Demo) describe_lists(reordered *[]Reordered, over_aligned *[]OverAligned, references *[]Reordered) string {
+	return fmt.Sprintf("%+v %+v %+v", *reordered, *over_aligned, *references)
+}
+
+func (d *Demo) over_aligned_list() []OverAligned {
+	return []OverAligned{{id: 1, tag: 2}, {id: 3, tag: 4}}
+}
+
 func valid_token(token []uint8) bool {
 	if len(token) != 3 {
 		return false

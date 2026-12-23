@@ -28,8 +28,9 @@ jobs:
           run="$REPO/actions/runs/$RUN_ID"
           no_runner="$(gh api "$run/jobs" --jq '.total_count > 0 and all(.jobs[]; .runner_id == 0)')"
           if [ "$no_runner" = true ]; then
-            gh api -X DELETE "$run"
+            # Delete last: without the run, a failed attempt cannot be repeated.
             gh api "$REPO/statuses/$SHA" -f state=success \
               -f context="go stable (macos-latest)" \
               -f description="Skipped: no runner was available"
+            gh api -X DELETE "$run"
           fi

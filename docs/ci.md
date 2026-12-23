@@ -18,14 +18,13 @@ The GitHub Actions workflow (`.github/workflows/ci.yml`) runs four jobs on every
 
 ### go
 
-- Matrix job over Go versions and platforms, with the toolchain selected via `actions/setup-go`. On linux/amd64 it covers every Go minor release from 1.18, the oldest supported one, up to `stable`, an alias for the latest release. Each release needs its own leg because `asmcall` reads Go runtime structs (`g.m`, `m.g0`, `g.sched`) at hard-coded offsets, which any release may change. **When a new Go release comes out**, `stable` moves on to it, so add the previous version to the list.
+- Matrix job over Go versions and platforms, with the toolchain selected via `actions/setup-go`. On linux/amd64 it covers every Go minor release from 1.18, the oldest supported one, up to `stable`, an alias for the latest release. Each release needs its own leg because `asmcall` reads Go runtime structs (`g.m`, `m.g0`, `g.sched`) at hard-coded offsets, which any release may change. **When a new Go release comes out**, `stable` covers it right away; add it to the list by number as well, so that it stays covered once `stable` moves on.
 - Every Linux leg runs the Go unit tests (`go test ./asmcall/... ./cgocall/... ./mem-ring/...`, plus `go test` in `test/go`) and then `cargo test -p test`, which links the Go code into a Rust binary and calls it from there. Legs on Go 1.20 or newer also regenerate `test/go/gen.go` without `--go118` and rerun its Go tests, because the committed file only covers the `--go118` flavor.
 - What is special about each leg:
   - **ubuntu × stable**: `gofmt -l` gate (fails on any unformatted file), and `go vet` over the root module and `test/go`. Vet runs with `-unsafeptr=false` for both modules: the FFI ABIs deliberately materialize pointers from raw addresses (`mem-ring`'s `QueueMeta` carries `uintptr`s; the generated bindings convert `Payload.Ptr`), which that analyzer always flags; the matching runtime check is already disabled via `GODEBUG=invalidptr=0`.
   - The job resets `CC`/`CXX` to empty — the workflow-level values point at sccache for the Rust jobs, and this job has no sccache installed (an empty `CC` makes cgo fall back to the per-OS default compiler).
   - **ubuntu × 1.18** (oldest supported toolchain): this is the compatibility guarantee behind the `--go118` codegen flag — `test/go/gen.go` is generated with `go118: true`, so this leg proves the reflect-based helper code path keeps compiling and passing on Go 1.18. (To make this leg possible, mem-ring's Go sources spell out the unix GOOS set in their build constraints instead of using the `unix` tag, which Go only recognizes since 1.19.)
   - **ubuntu-24.04-arm × 1.18 and stable** (linux/arm64): the amd64 and arm64 asmcall trampolines differ in how return addresses are handled (stack vs LR), so the trampoline tests need real coverage on both ISAs — an arm64-only bug (LR clobbered by BLR) previously shipped while linux/amd64 stayed green.
-  - **macOS × stable** (arm64): Go unit tests + `go vet`. This leg exercises the arm64 assembly path of `asmcall` (trampoline tests included, `call_test.go` is gated `(linux || darwin || windows) && (amd64 || arm64)`) on darwin, whose toolchain and runtime differ from linux/arm64.
   - **windows-latest × stable** (amd64): asmcall and cgocall only (`go test ./asmcall/... ./cgocall/...`). `amd64.s` has a Win64 calling-convention path (arguments in CX/DX/R8, selected via `GOOS_windows`) that no other leg exercises; the runner image's MSYS2 mingw-w64 gcc covers the cgo-built `calltest` callees. mem-ring is unix-only and `test/go` depends on it, so neither runs on this leg.
 - asmcall correctness tests live in the standalone `asmcall/calltest` package — cgo is not allowed in test files of packages that have no non-test Go files, and cgo test files inside `asmcall` itself would break dependents built with `-buildmode=c-archive`.
 - The job sets `GODEBUG: invalidptr=0`, which the FFI requires because Rust pointers show up on Go stacks. Do not add `cgocheck=0`: it would hide cgo calls that abort with Go's default settings.
@@ -39,6 +38,12 @@ The GitHub Actions workflow (`.github/workflows/ci.yml`) runs four jobs on every
 
 - **Lockfile freshness check**: `cargo metadata --locked` fails if a manifest change was committed without the matching `Cargo.lock` update.
 - `cargo fmt --check` and `cargo clippy ... -- --deny warnings` over the workspace, again with the feature-matrix split below.
+
+## macOS
+
+- macOS (arm64, Go `stable`) has its own workflow, `macos.yml`, with the Go unit tests and `go vet`. It exercises the arm64 assembly path of `asmcall` on darwin, whose toolchain and runtime differ from linux/arm64.
+- It is separate because macOS runners are sometimes unavailable. GitHub then cancels the job after a while, which counts as a failed check although nothing was tested. `macos-no-runner.yml` deletes such runs, so their check disappears from the pull request. Runs that did get a runner are kept, so real failures still show up.
+- Do not make the macOS check required in branch protection: a pull request whose run was deleted would wait for it forever.
 
 ## Workflow conventions
 

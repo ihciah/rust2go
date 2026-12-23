@@ -1,0 +1,28 @@
+name: macOS without runner
+# Deletes macOS runs that GitHub cancelled because no runner was available.
+# They say nothing about the code, but would show up as failed checks.
+#
+# workflow_run always uses the version of this file on the default branch and
+# has a write token even for pull requests from forks, so never check out or run
+# code from the pull request here.
+"on":
+  workflow_run:
+    workflows: [macOS]
+    types: [completed]
+permissions:
+  actions: write
+jobs:
+  delete-run:
+    if: github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete the run if none of its jobs got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+        run: |
+          no_runner="$(gh api "$RUN/jobs" --jq '.total_count > 0 and all(.jobs[]; .runner_id == 0)')"
+          if [ "$no_runner" = true ]; then
+            gh api -X DELETE "$RUN"
+            echo "::notice::Deleted a macOS run that got no runner"
+          fi

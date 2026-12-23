@@ -109,13 +109,15 @@ jobs:
       matrix:
         # Every Go minor release from the oldest supported one (the go.mod
         # minimum) on: asmcall reads runtime structs at hard-coded offsets,
-        # so any release can break it. When a new Go release comes out,
-        # "stable" moves on to it; add the previous one to the list.
+        # so any release can break it. "stable" covers a new release as soon
+        # as it is out; then add it to the list by number as well, so that it
+        # stays covered once "stable" moves on.
         os: [ubuntu-latest]
         go-version:
-          ["1.18", "1.19", "1.20", "1.21", "1.22", "1.23", "1.24", "1.25", "1.26", "stable"]
+          ["1.18", "1.19", "1.20", "1.21", "1.22", "1.23", "1.24", "1.25", "1.26", "1.27", "stable"]
         include:
-          # `gates: true` marks the legs that also run the gofmt/vet gates.
+          # `gates: true` marks the leg that also runs the gofmt/vet gates.
+          # macOS has its own workflow, macos.yml.
           - os: ubuntu-latest
             go-version: "stable"
             gates: true
@@ -128,12 +130,6 @@ jobs:
             go-version: "1.18"
           - os: ubuntu-24.04-arm
             go-version: "stable"
-          # macos-latest is arm64: exercises the arm64 assembly path of
-          # asmcall (trampoline tests included), which the amd64 ubuntu legs
-          # never build.
-          - os: macos-latest
-            go-version: "stable"
-            gates: true
           # windows-latest (amd64): asmcall/cgocall-only leg. amd64.s has a Win64
           # calling-convention path (args in CX/DX/R8, selected via
           # GOOS_windows) that no other leg exercises. mem-ring is unix-only
@@ -149,7 +145,7 @@ jobs:
           go-version: ${{ matrix.go-version }}
           check-latest: true
       - name: gofmt check
-        if: matrix.gates && matrix.os == 'ubuntu-latest'
+        if: matrix.gates
         run: |
           unformatted="$(gofmt -l .)"
           if [ -n "$unformatted" ]; then

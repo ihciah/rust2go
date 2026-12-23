@@ -75,24 +75,34 @@ pub trait ToRef {
         self.to_size(&mut size);
         size
     }
+    /// Returns the ref form and the buffer it may point to.
+    ///
+    /// The buffer only keeps that memory alive. Its length is 0, because the
+    /// refs in it contain padding, which must not be read as `u8`.
     #[inline]
     fn calc_ref(&self) -> (Vec<u8>, Self::Ref) {
         if matches!(Self::MEM_TYPE, MemType::Complex) {
-            let size = self.calc_size();
-            let mut buffer = Vec::with_capacity(size);
-            let ref_ = self.to_ref(&mut unsafe { Writer::new(buffer.as_ptr() as _) });
-            unsafe { buffer.set_len(size) };
+            // Refs are read in place, but `Vec<u8>` does not align them.
+            let mut buffer = Vec::with_capacity(self.calc_size() + REF_ALIGN - 1);
+            let ptr: *mut u8 = buffer.as_mut_ptr();
+            let skipped = (ptr as usize).wrapping_neg() % REF_ALIGN;
+            // SAFETY: at most `REF_ALIGN - 1` bytes are skipped, which leaves
+            // `calc_size` bytes, and `to_ref` does not take more.
+            let mut writer = unsafe { Writer::new(ptr.add(skipped)) };
+            let ref_ = self.to_ref(&mut writer);
             (buffer, ref_)
         } else {
             let buffer = Vec::new();
+            // SAFETY: `to_ref` only writes if `MEM_TYPE` is `Complex`.
             let ref_ = self.to_ref(&mut unsafe { Writer::new(buffer.as_ptr() as _) });
             (buffer, ref_)
         }
     }
 }
 
+// Never `Primitive`: a reference in memory is a pointer, not a `T::Ref`.
 impl<T: ToRef> ToRef for &T {
-    const MEM_TYPE: MemType = T::MEM_TYPE;
+    const MEM_TYPE: MemType = MemType::SimpleWrapper.max(T::MEM_TYPE);
     type Ref = T::Ref;
 
     #[inline]
@@ -136,6 +146,15 @@ impl DataView {
 #[repr(transparent)]
 pub struct ListRef(DataView);
 
+/// Largest alignment of a ref form.
+const REF_ALIGN: usize = std::mem::align_of::<u64>();
+
+/// Bytes a list of `len` refs takes in the buffer, rounded up so that whatever
+/// follows the list is aligned too.
+const fn list_size<Ref>(len: usize) -> usize {
+    (len * std::mem::size_of::<Ref>()).next_multiple_of(REF_ALIGN)
+}
+
 // Owned to Ref
 // Vec<T> -> ListRef
 impl<T: ToRef> ToRef for Vec<T> {
@@ -144,7 +163,7 @@ impl<T: ToRef> ToRef for Vec<T> {
 
     fn to_size(&self, acc: &mut usize) {
         if matches!(Self::MEM_TYPE, MemType::Complex) {
-            *acc += self.len() * std::mem::size_of::<T::Ref>();
+            *acc += list_size::<T::Ref>(self.len());
             self.iter().for_each(|elem| elem.to_size(acc));
         }
     }
@@ -156,7 +175,7 @@ impl<T: ToRef> ToRef for Vec<T> {
             // prevent passing NonNull::dangling() to Go when self.is_empty()
             data.0.ptr = writer.as_ptr().cast();
             unsafe {
-                let mut children = writer.reserve(self.len() * std::mem::size_of::<T::Ref>());
+                let mut children = writer.reserve(list_size::<T::Ref>(self.len()));
                 self.iter()
                     .for_each(|elem| children.put(ToRef::to_ref(elem, writer)));
             }
@@ -185,7 +204,7 @@ impl<T: ToRef> ToRef for Option<T> {
 
     fn to_size(&self, acc: &mut usize) {
         if matches!(Self::MEM_TYPE, MemType::Complex) {
-            *acc += self.as_slice().len() * std::mem::size_of::<T::Ref>();
+            *acc += list_size::<T::Ref>(self.as_slice().len());
             self.iter().for_each(|elem| elem.to_size(acc));
         }
     }
@@ -198,7 +217,7 @@ impl<T: ToRef> ToRef for Option<T> {
             // prevent passing NonNull::dangling() to Go when slice.is_empty()
             data.0.ptr = writer.as_ptr().cast();
             unsafe {
-                let mut children = writer.reserve(slice.len() * std::mem::size_of::<T::Ref>());
+                let mut children = writer.reserve(list_size::<T::Ref>(slice.len()));
                 self.iter()
                     .for_each(|elem| children.put(ToRef::to_ref(elem, writer)));
             }
@@ -643,7 +662,7 @@ mod tests {
         let size = v.calc_size();
         assert_eq!(size, 3 * std::mem::size_of::<StringRef>());
         let (buf, r) = v.calc_ref();
-        assert_eq!(buf.len(), size);
+        assert!(buf.capacity() >= size);
         assert_eq!(Vec::<String>::from_ref(&r), v);
 
         // empty complex vec -> null ptr
@@ -654,6 +673,17 @@ mod tests {
     }
 
     #[test]
+    fn list_of_references_roundtrip() {
+        // The elements are pointers, so they cannot be read in place as `u8`,
+        // and their 3 bytes in the buffer must not misalign the next list.
+        let v = (vec![&1u8, &2, &3], Some(&4u8), vec!["x".to_string()]);
+        let (_buf, r) = v.calc_ref();
+        assert_eq!(Vec::<u8>::from_ref(&r.0), [1, 2, 3]);
+        assert_eq!(Option::<u8>::from_ref(&r.1), Some(4));
+        assert_eq!(Vec::<String>::from_ref(&r.2), ["x"]);
+    }
+
+    #[test]
     fn vec_vec_roundtrip() {
         let v = vec![vec![1u32, 2], vec![], vec![3, 4, 5]];
         assert!(matches!(
@@ -661,7 +691,7 @@ mod tests {
             MemType::Complex
         ));
         let (buf, r) = v.calc_ref();
-        assert_eq!(buf.len(), v.calc_size());
+        assert!(buf.capacity() >= v.calc_size());
         assert_eq!(Vec::<Vec<u32>>::from_ref(&r), v);
     }
 
@@ -673,7 +703,7 @@ mod tests {
             MemType::Complex
         ));
         let (buf, r) = some.calc_ref();
-        assert_eq!(buf.len(), std::mem::size_of::<StringRef>());
+        assert!(buf.capacity() >= std::mem::size_of::<StringRef>());
         assert_eq!(Option::<String>::from_ref(&r), some);
 
         // None -> null ptr
@@ -736,7 +766,7 @@ mod tests {
             std::mem::size_of::<u32>() + std::mem::size_of::<u64>()
         );
         let (buf, ptr) = s.calc_ref();
-        assert_eq!(buf.len(), size);
+        assert!(buf.capacity() >= size);
         assert!(!ptr.is_null());
         let a = unsafe { std::ptr::read_unaligned(ptr as *const u32) };
         let b = unsafe { std::ptr::read_unaligned(ptr.add(4) as *const u64) };
@@ -752,7 +782,7 @@ mod tests {
             std::mem::size_of::<StringRef>() + std::mem::size_of::<u32>()
         );
         let (buf, ptr) = s.calc_ref();
-        assert_eq!(buf.len(), size);
+        assert!(buf.capacity() >= size);
         assert!(!ptr.is_null());
         let sr = unsafe { std::ptr::read_unaligned(ptr as *const StringRef) };
         assert_eq!(String::from_ref(&sr), "hello");

@@ -6,6 +6,10 @@ use rust2go_common::common::{classify_ref_field, RefFieldClass};
 use rust2go_common::{g2r::G2RTraitRepr, r2g::R2GTraitRepr, sbail};
 use syn::{parse::Parser, parse_macro_input, DeriveInput, Ident};
 
+/// Makes a struct usable as a parameter or return type of the FFI traits.
+///
+/// Add `#[repr(C)]` to a struct that only has primitive fields to have lists of
+/// it passed without copying the elements.
 #[proc_macro_derive(R2G)]
 pub fn r2g_derive(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -18,7 +22,12 @@ pub fn r2g_derive(input: TokenStream) -> TokenStream {
         syn::Data::Struct(d) => d,
         _ => return TokenStream::default(),
     };
-    let attrs = input.attrs;
+    // The ref struct needs the plain `repr(C)` layout that Go knows, so it does
+    // not get the `repr` of the user's struct.
+    let (reprs, attrs): (Vec<_>, Vec<_>) = input
+        .attrs
+        .into_iter()
+        .partition(|attr| attr.path().is_ident("repr"));
     let type_name = input.ident;
     let type_name_str = type_name.to_string();
 
@@ -59,6 +68,13 @@ pub fn r2g_derive(input: TokenStream) -> TokenStream {
         owned_types.push(field.ty.clone());
     }
 
+    // Only a plain `repr(C)` struct can be read in place as its ref struct.
+    // Without it, rustc may even order the fields differently.
+    let layout = match reprs.as_slice() {
+        [repr] if repr.parse_args::<Ident>().is_ok_and(|r| r == "C") => quote! { Primitive },
+        _ => quote! { SimpleWrapper },
+    };
+
     let expanded = quote! {
         #(#attrs)*
         #[repr(C)]
@@ -67,7 +83,8 @@ pub fn r2g_derive(input: TokenStream) -> TokenStream {
         }
 
         impl ::rust2go::ToRef for #type_name {
-            const MEM_TYPE: ::rust2go::MemType = ::rust2go::max_mem_type!(#(#owned_types),*);
+            const MEM_TYPE: ::rust2go::MemType =
+                ::rust2go::MemType::#layout.max(::rust2go::max_mem_type!(#(#owned_types),*));
             type Ref = #ref_type_name;
 
             fn to_size(&self, acc: &mut usize) {

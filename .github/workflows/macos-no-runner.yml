@@ -18,7 +18,7 @@ jobs:
     if: github.event.workflow_run.conclusion != 'success'
     runs-on: ubuntu-latest
     steps:
-      - name: Replace the run if none of its jobs got a runner
+      - name: Replace the run if no attempt got a runner
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: repos/${{ github.repository }}
@@ -26,7 +26,9 @@ jobs:
           SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           run="$REPO/actions/runs/$RUN_ID"
-          no_runner="$(gh api "$run/jobs" --jq '.total_count > 0 and all(.jobs[]; .runner_id == 0)')"
+          # filter=all: deleting the run also deletes its earlier attempts, so none
+          # of them may have had a runner.
+          no_runner="$(gh api "$run/jobs?filter=all&per_page=100" --jq '.total_count > 0 and all(.jobs[]; .runner_id == 0)')"
           if [ "$no_runner" = true ]; then
             # Delete last: without the run, a failed attempt cannot be repeated.
             gh api "$REPO/statuses/$SHA" -f state=success \

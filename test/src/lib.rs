@@ -419,6 +419,34 @@ mod tests {
         assert_eq!(total, 42);
     }
 
+    // The cgo_* responses hold Go pointers, which cgo's default pointer check
+    // used to reject by aborting the process.
+    #[test]
+    fn cgo_callback_string_and_bytes() {
+        let resp = TestCallImpl::cgo_login(&LoginRequest {
+            user: User {
+                id: 1,
+                name: String::new(),
+                age: 0,
+            },
+            password: "test_psw".to_string(),
+        });
+        assert!(resp.succ);
+        assert_eq!(resp.message, "login success");
+        assert_eq!(resp.token, [6, 6, 6]);
+    }
+
+    #[monoio::test(timer_enabled = true)]
+    async fn cgo_callback_async_list_of_structs() {
+        let resp = TestCallImpl::cgo_add_friends(FriendsListRequest {
+            token: vec![6, 6, 6],
+            user_ids: vec![1, 2, 3],
+        })
+        .await;
+        let names: Vec<_> = resp.users.iter().map(|u| u.name.as_str()).collect();
+        assert_eq!(names, ["test", "test2", "test3"]);
+    }
+
     #[monoio::test(timer_enabled = true)]
     async fn test_optional() {
         let req = Optional { optional: None };

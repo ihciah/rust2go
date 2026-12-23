@@ -31,7 +31,7 @@ jobs:
     name: build-and-test
     runs-on: ubuntu-latest
     env:
-      GODEBUG: invalidptr=0,cgocheck=0
+      GODEBUG: invalidptr=0
     steps:
       - uses: actions/checkout@v7
       # Anchored so the lint job reuses the exact same step (*setup-sccache).
@@ -103,7 +103,7 @@ jobs:
     name: go ${{ matrix.go-version }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     env:
-      GODEBUG: invalidptr=0,cgocheck=0
+      GODEBUG: invalidptr=0
       # The workflow-level CC/CXX point at sccache for the Rust jobs; this
       # job has no sccache, so reset them to cgo's per-OS defaults (empty
       # means unset for go/build).
@@ -172,19 +172,19 @@ jobs:
       - name: go test
         if: matrix.os != 'windows-latest'
         run: |
-          go test ./asmcall/... ./mem-ring/...
+          go test ./asmcall/... ./cgocall/... ./mem-ring/...
           (cd test/go && go test ./...)
       # mem-ring is unix-only and test/go depends on it, so the windows leg
       # covers asmcall (asm trampolines + cgo calltest) only.
       - name: go test (windows)
         if: matrix.os == 'windows-latest'
-        run: go test ./asmcall/...
+        run: go test ./asmcall/... ./cgocall/...
 
   coverage:
     name: coverage
     runs-on: ubuntu-latest
     env:
-      GODEBUG: invalidptr=0,cgocheck=0
+      GODEBUG: invalidptr=0
       # sccache does not work well with coverage instrumentation;
       # override the workflow-level cache settings for this job.
       SCCACHE_GHA_ENABLED: "false"

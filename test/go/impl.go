@@ -204,6 +204,14 @@ func (d *Demo) transfer(from *uint64, to *uint64) uint64 {
 	return *from + *to
 }
 
+func (d *Demo) cgo_login(req *LoginRequest) LoginResponse {
+	return d.login(req)
+}
+
+func (d *Demo) cgo_add_friends(req *FriendsListRequest) FriendsListResponse {
+	return d.add_friends(req)
+}
+
 func (d *Demo) preserve_struct_attrs_test(data *PreserveStructAttrsRequest) PreserveStructAttrsResponse {
 	// Test implementation for preserve_struct_attrs function
 	fmt.Printf("[go] preserve_struct_attrs_test called with data: %+v \n", data)

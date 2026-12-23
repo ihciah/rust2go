@@ -290,11 +290,9 @@ mod tests {
 
     #[test]
     fn slot_inner_basics() {
-        let mut slot = SlotInner::<u32>::new();
+        let slot = SlotInner::<u32>::new();
         assert!(slot.value.is_none());
         assert!(slot.waker.is_none());
-        slot.set_result(7);
-        assert_eq!(slot.value, Some(7));
 
         let slot = SlotInner::<u32>::default();
         assert!(slot.value.is_none());

@@ -11,6 +11,3 @@ crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
 rust2go = { path = "../../../rust2go" }
-
-[build-dependencies]
-rust2go = { path = "../../../rust2go", features = ["build"] }

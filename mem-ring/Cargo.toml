@@ -42,3 +42,8 @@ default = ["monoio", "tpc"]
 tpc = []
 monoio = ["dep:monoio", "dep:local-sync"]
 tokio = ["dep:tokio"]
+
+# parking_lot is only used when `tpc` is off, which features cannot express, so
+# the default features would report it as unused.
+[lints.cargo]
+unused_dependencies = "allow"

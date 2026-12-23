@@ -43,8 +43,7 @@ The GitHub Actions workflow (`.github/workflows/ci.yml`) runs these jobs on ever
 ## macOS
 
 - macOS (arm64, Go `stable`) has its own workflow, `macos.yml`, with the Go unit tests and `go vet`. It exercises the arm64 assembly path of `asmcall` on darwin, whose toolchain and runtime differ from linux/arm64.
-- It is separate because macOS runners are sometimes unavailable. GitHub then cancels the job after a while, which counts as a failed check although nothing was tested. `macos-no-runner.yml` deletes such runs, so their check disappears from the pull request. Runs that did get a runner are kept, so real failures still show up.
-- Do not make the macOS check required in branch protection: a pull request whose run was deleted would wait for it forever.
+- It is separate because macOS runners are sometimes unavailable. GitHub then cancels the job after a while, which counts as a failed check although nothing was tested. `macos-no-runner.yml` replaces such a run with a passed status of the same name, described as "Skipped: no runner was available". Runs that did get a runner are kept, so real failures still show up.
 
 ## Workflow conventions
 

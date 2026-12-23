@@ -1,7 +1,7 @@
 name: macOS
 # Not part of ci.yml: GitHub cancels a job that gets no runner in time, which
 # happens on macOS when capacity is short and would fail the whole CI run.
-# macos-no-runner.yml removes the runs of this workflow that end that way.
+# macos-no-runner.yml counts the runs of this workflow that end that way as passed.
 concurrency:
   group: "${{ github.workflow }}-${{ github.ref }}"
   cancel-in-progress: "${{ github.ref != 'refs/heads/master' }}"

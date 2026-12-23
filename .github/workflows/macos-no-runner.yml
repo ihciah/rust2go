@@ -1,6 +1,7 @@
 name: macOS without runner
-# Deletes macOS runs that GitHub cancelled because no runner was available.
-# They say nothing about the code, but would show up as failed checks.
+# Counts the macOS check as passed when GitHub cancelled it because no runner was
+# available. Such a run says nothing about the code, but shows up as failed. The
+# conclusion of a run cannot be changed, so replace the run with a commit status.
 #
 # workflow_run always uses the version of this file on the default branch and
 # has a write token even for pull requests from forks, so never check out or run
@@ -11,18 +12,24 @@ name: macOS without runner
     types: [completed]
 permissions:
   actions: write
+  statuses: write
 jobs:
-  delete-run:
+  mark-as-passed:
     if: github.event.workflow_run.conclusion != 'success'
     runs-on: ubuntu-latest
     steps:
-      - name: Delete the run if none of its jobs got a runner
+      - name: Replace the run if none of its jobs got a runner
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+          REPO: repos/${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          no_runner="$(gh api "$RUN/jobs" --jq '.total_count > 0 and all(.jobs[]; .runner_id == 0)')"
+          run="$REPO/actions/runs/$RUN_ID"
+          no_runner="$(gh api "$run/jobs" --jq '.total_count > 0 and all(.jobs[]; .runner_id == 0)')"
           if [ "$no_runner" = true ]; then
-            gh api -X DELETE "$RUN"
-            echo "::notice::Deleted a macOS run that got no runner"
+            gh api -X DELETE "$run"
+            gh api "$REPO/statuses/$SHA" -f state=success \
+              -f context="go stable (macos-latest)" \
+              -f description="Skipped: no runner was available"
           fi

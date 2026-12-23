@@ -1,6 +1,6 @@
 // Copyright 2024 ihciah. All Rights Reserved.
 
-//! `#[derive(R2G)]` must be usable in crates
+//! `#[derive(R2G)]` emits an `unsafe impl`, which must stay usable in crates
 //! that forbid unsafe code.
 #![forbid(unsafe_code)]
 

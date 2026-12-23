@@ -62,7 +62,44 @@ impl Writer {
     }
 }
 
-pub trait ToRef {
+/// Conversion of an owned value to the ref form that crosses the FFI boundary.
+///
+/// Structs get it from `#[derive(R2G)]`, which needs no `unsafe` from the user.
+///
+/// # Safety
+/// [`calc_ref`](ToRef::calc_ref) allocates the size reported by `to_size`, and
+/// `to_ref` fills that buffer without bounds checks. For any value, an
+/// implementation must guarantee that:
+///
+/// - `to_size` adds at least the number of bytes that `to_ref` takes from the
+///   buffer.
+/// - `to_ref` takes none unless `MEM_TYPE` is [`MemType::Complex`]: the other
+///   types get no buffer.
+/// - `MEM_TYPE` is [`MemType::Primitive`] only if a `Self` in memory can be read
+///   as a `Self::Ref`: `Vec<Self>` then passes its own elements to the reader.
+/// - `Ref` needs no more alignment than `u64`, which is what the buffer has.
+/// - The returned `Ref` only points to data that lives as long as `self` and
+///   the buffer do.
+/// - `calc_size` and `calc_ref` keep their provided behavior if overridden.
+///
+/// Implementing it without `unsafe` is an error, since a wrong size like this
+/// one makes `to_ref` write out of bounds:
+///
+/// ```compile_fail,E0200
+/// use rust2go_convert::{ListRef, MemType, ToRef, Writer};
+///
+/// struct Names(Vec<String>);
+///
+/// impl ToRef for Names {
+///     const MEM_TYPE: MemType = MemType::Complex;
+///     type Ref = ListRef;
+///     fn to_size(&self, _: &mut usize) {}
+///     fn to_ref(&self, buffer: &mut Writer) -> ListRef {
+///         self.0.to_ref(buffer)
+///     }
+/// }
+/// ```
+pub unsafe trait ToRef {
     const MEM_TYPE: MemType;
 
     type Ref;
@@ -100,8 +137,9 @@ pub trait ToRef {
     }
 }
 
-// Never `Primitive`: a reference in memory is a pointer, not a `T::Ref`.
-impl<T: ToRef> ToRef for &T {
+// SAFETY: forwards to `T`, but is never `Primitive`: a reference in memory is a
+// pointer, not a `T::Ref`.
+unsafe impl<T: ToRef> ToRef for &T {
     const MEM_TYPE: MemType = MemType::SimpleWrapper.max(T::MEM_TYPE);
     type Ref = T::Ref;
 
@@ -157,7 +195,10 @@ const fn list_size<Ref>(len: usize) -> usize {
 
 // Owned to Ref
 // Vec<T> -> ListRef
-impl<T: ToRef> ToRef for Vec<T> {
+// SAFETY: a `Complex` list writes one `T::Ref` per element plus what the
+// elements write, and `to_size` counts both. Otherwise `T` is `Primitive`, so
+// the list points to its own elements and writes nothing.
+unsafe impl<T: ToRef> ToRef for Vec<T> {
     const MEM_TYPE: MemType = T::MEM_TYPE.next();
     type Ref = ListRef;
 
@@ -198,7 +239,8 @@ impl<T: FromRef> FromRef for Vec<T> {
 
 // Owned to Ref
 // Option<T> -> ListRef
-impl<T: ToRef> ToRef for Option<T> {
+// SAFETY: same as `Vec<T>`, with at most one element.
+unsafe impl<T: ToRef> ToRef for Option<T> {
     const MEM_TYPE: MemType = T::MEM_TYPE.next();
     type Ref = ListRef;
 
@@ -242,7 +284,8 @@ impl<T: FromRef> FromRef for Option<T> {
 #[repr(transparent)]
 pub struct StringRef(DataView);
 
-impl ToRef for String {
+// SAFETY: writes nothing and points to the string's own bytes.
+unsafe impl ToRef for String {
     const MEM_TYPE: MemType = MemType::SimpleWrapper;
     type Ref = StringRef;
 
@@ -270,7 +313,8 @@ impl FromRef for String {
 macro_rules! primitive_impl {
     ($(($ty:ty, $c:literal, $go:literal, $conv:literal)),*) => {
         $(
-            impl ToRef for $ty {
+            // SAFETY: writes nothing, and `Ref` is the type itself.
+            unsafe impl ToRef for $ty {
                 const MEM_TYPE: MemType = MemType::Primitive;
                 type Ref = $ty;
 
@@ -307,7 +351,10 @@ macro_rules! tuple_impl {
         tuple_impl!(@! [$(($ty, $name))*]);
     };
     (@# $(($ty:ident, $name:tt)),*) => {
-        impl<$($ty,)*> ToRef for ($($ty,)*) where $($ty:ToRef,)* {
+        // SAFETY: sizes and writes are the sums of the fields' ones, and the
+        // largest field `MEM_TYPE` tells if there are any. `Primitive` tuples in
+        // a `Vec` have no reader: neither `FromRef` nor Go supports tuples.
+        unsafe impl<$($ty,)*> ToRef for ($($ty,)*) where $($ty:ToRef,)* {
             const MEM_TYPE: MemType = MemType::Primitive$(.max($ty::MEM_TYPE))*;
             type Ref = ($($ty::Ref,)*);
 
@@ -357,7 +404,8 @@ tuple_impl!(
 
 // The tuple macros above start at arity 1; zero-parameter trait functions
 // still need these (the generated code builds `CopyStruct(())` for them).
-impl ToRef for () {
+// SAFETY: writes nothing, and `Ref` is the type itself.
+unsafe impl ToRef for () {
     const MEM_TYPE: MemType = MemType::Primitive;
     type Ref = ();
 
@@ -446,7 +494,9 @@ macro_rules! copy_struct_for_tuple {
         copy_struct_for_tuple!(@! [$(($ty, $name))*]);
     };
     (@# $(($ty:ident, $name:tt)),*) => {
-        impl<$($ty,)*> ToRef for CopyStruct<($($ty,)*)> where $($ty:ToRef,)* {
+        // SAFETY: writes the `Ref` of each field plus what the fields write
+        // (nothing unless one is `Complex`), and `to_size` counts both.
+        unsafe impl<$($ty,)*> ToRef for CopyStruct<($($ty,)*)> where $($ty:ToRef,)* {
             // Complex since we need buffer
             const MEM_TYPE: MemType = MemType::Complex;
             type Ref = *const u8;
@@ -501,7 +551,8 @@ copy_struct_for_tuple!(
 
 // Zero-parameter trait functions generate `CopyStruct(())`; the macro above
 // starts at arity 1.
-impl ToRef for CopyStruct<()> {
+// SAFETY: there are no fields, so nothing is counted or written.
+unsafe impl ToRef for CopyStruct<()> {
     // Complex since we need buffer
     const MEM_TYPE: MemType = MemType::Complex;
     type Ref = *const u8;

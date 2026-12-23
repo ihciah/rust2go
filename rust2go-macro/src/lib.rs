@@ -82,7 +82,10 @@ pub fn r2g_derive(input: TokenStream) -> TokenStream {
             #(#ref_fields),*
         }
 
-        impl ::rust2go::ToRef for #type_name {
+        // SAFETY: sizes and writes are the sums of the fields' ones, and the
+        // largest field `MEM_TYPE` tells if there are any. `Primitive` also
+        // needs `Self` to have the layout of the ref struct, see `layout`.
+        unsafe impl ::rust2go::ToRef for #type_name {
             const MEM_TYPE: ::rust2go::MemType =
                 ::rust2go::MemType::#layout.max(::rust2go::max_mem_type!(#(#owned_types),*));
             type Ref = #ref_type_name;

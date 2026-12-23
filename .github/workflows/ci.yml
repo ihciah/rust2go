@@ -132,10 +132,11 @@ jobs:
           - os: macos-latest
             go-version: "stable"
             gates: true
-          # windows-latest (amd64): asmcall-only leg. amd64.s has a Win64
+          # windows-latest (amd64): asmcall/cgocall-only leg. amd64.s has a Win64
           # calling-convention path (args in CX/DX/R8, selected via
           # GOOS_windows) that no other leg exercises. mem-ring is unix-only
-          # and test/go depends on it, so only ./asmcall/... runs here.
+          # and test/go depends on it, so only ./asmcall/... and
+          # ./cgocall/... run here.
           - os: windows-latest
             go-version: "stable"
     steps:
@@ -157,8 +158,8 @@ jobs:
       # The FFI ABIs deliberately materialize pointers from raw addresses
       # (mem-ring's QueueMeta carries uintptrs; generated bindings convert
       # Payload.Ptr), which trips vet's unsafeptr analyzer; that one
-      # analyzer is disabled for both modules. Runtime pointer checking is
-      # already off (GODEBUG above).
+      # analyzer is disabled for both modules. The matching runtime check is
+      # already off (invalidptr=0 above).
       - name: go vet
         if: matrix.gates
         run: |
@@ -175,7 +176,7 @@ jobs:
           go test ./asmcall/... ./cgocall/... ./mem-ring/...
           (cd test/go && go test ./...)
       # mem-ring is unix-only and test/go depends on it, so the windows leg
-      # covers asmcall (asm trampolines + cgo calltest) only.
+      # covers asmcall (asm trampolines + cgo calltest) and cgocall only.
       - name: go test (windows)
         if: matrix.os == 'windows-latest'
         run: go test ./asmcall/... ./cgocall/...

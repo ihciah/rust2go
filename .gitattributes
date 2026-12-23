@@ -1,0 +1,2 @@
+# Always store text files with LF line endings.
+* text=auto

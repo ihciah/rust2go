@@ -1,12 +1,13 @@
 // Copyright 2024 ihciah. All Rights Reserved.
 
 use std::{
+    cell::UnsafeCell,
     mem::MaybeUninit,
     ptr::NonNull,
     sync::{
         atomic::{
             AtomicU8,
-            Ordering::{AcqRel, Acquire},
+            Ordering::{AcqRel, Acquire, Release},
         },
         Mutex,
     },
@@ -27,24 +28,26 @@ pub fn new_atomic_slot<T, A>() -> (SlotReader<T, A>, SlotWriter<T, A>) {
     (SlotReader(ptr), SlotWriter(ptr))
 }
 
+// Shared by the reader and the writer, so it must only be borrowed immutably.
 struct SlotInner<T, A = ()> {
     state: State,
-    data: MaybeUninit<T>,
-    attachment: Option<A>,
+    data: UnsafeCell<MaybeUninit<T>>,
+    attachment: UnsafeCell<Option<A>>,
     waker: Mutex<Option<Waker>>,
 }
 
 impl<T, A> Drop for SlotInner<T, A> {
     fn drop(&mut self) {
-        if self.state.load() & 0b100 != 0 {
-            unsafe { self.data.assume_init_drop() };
+        if self.state.load() & 0b1000 != 0 {
+            unsafe { self.data.get_mut().assume_init_drop() };
         }
     }
 }
 
-// 0b00x: x=1 means writer is dropped, x=0 means writer is alive.
-// 0b0x0: x=1 means reader is dropped, x=0 means reader is alive.
-// 0bx00: x=1 means data is written, x=0 means data is not written.
+// 0b000x: x=1 means writer is dropped, x=0 means writer is alive.
+// 0b00x0: x=1 means reader is dropped, x=0 means reader is alive.
+// 0b0x00: x=1 means a writer has claimed the data, x=0 means it is free to write.
+// 0bx000: x=1 means data is written, x=0 means data is not written.
 #[repr(transparent)]
 struct State(AtomicU8);
 
@@ -81,8 +84,8 @@ impl<T, A> SlotInner<T, A> {
     const fn new() -> Self {
         Self {
             state: State(AtomicU8::new(0)),
-            data: MaybeUninit::uninit(),
-            attachment: None,
+            data: UnsafeCell::new(MaybeUninit::uninit()),
+            attachment: UnsafeCell::new(None),
             waker: Mutex::new(None),
         }
     }
@@ -91,11 +94,10 @@ impl<T, A> SlotInner<T, A> {
     fn read(&self) -> Option<T> {
         let mut data = MaybeUninit::uninit();
         let copied = self.state.fetch_update_action(|curr| {
-            if curr & 0b101 == 0b101 {
-                // data has been written and writer has been dropped(data has been fully written)
-                unsafe { data = MaybeUninit::new(self.data.as_ptr().read()) };
-                // unset the written bit
-                (true, Some(curr & 0b011))
+            if curr & 0b1000 != 0 {
+                unsafe { data = self.data.get().read() };
+                // unset the claimed and written bits
+                (true, Some(curr & 0b0011))
             } else {
                 (false, None)
             }
@@ -109,14 +111,14 @@ impl<T, A> SlotInner<T, A> {
     }
 
     #[inline]
-    fn write(&mut self, data: T) -> Option<T> {
+    fn write(&self, data: T) -> Option<T> {
         let succ = self.state.fetch_update_action(|curr| {
-            if curr & 0b100 != 0 {
+            if curr & 0b0100 != 0 {
                 // data has been written or another writer has got this bit(but this would not happen in fact)
                 (false, None)
             } else {
                 // we got this bit
-                (true, Some(0b100 | curr))
+                (true, Some(0b0100 | curr))
             }
         });
 
@@ -124,8 +126,17 @@ impl<T, A> SlotInner<T, A> {
             return Some(data);
         }
 
-        unsafe { self.data.as_mut_ptr().write(data) };
+        unsafe { self.data.get().write(MaybeUninit::new(data)) };
+        // The reader may read the data as soon as this bit is set.
+        self.state.0.fetch_or(0b1000, Release);
         None
+    }
+
+    /// Returns the old waker instead of dropping it while the lock is held:
+    /// dropping a waker, like cloning one, may run code that uses this slot.
+    #[inline]
+    fn replace_waker(&self, waker: Waker) -> Option<Waker> {
+        self.waker.lock().unwrap().replace(waker)
     }
 }
 
@@ -144,19 +155,16 @@ impl<T, A> SlotReader<T, A> {
     /// Must be read after attachment write.
     #[inline]
     pub unsafe fn read_with_attachment(&mut self) -> Option<(T, Option<A>)> {
-        let inner = unsafe { self.0.as_mut() };
-        inner.read().map(|res| (res, inner.attachment.take()))
+        let inner = unsafe { self.0.as_ref() };
+        // Once the data is written, the writer does not use the attachment.
+        inner
+            .read()
+            .map(|res| (res, unsafe { (*inner.attachment.get()).take() }))
     }
 
     #[inline]
     pub(crate) fn set_waker(&mut self, waker: &Waker) {
-        unsafe {
-            let mut waker_locked = self.0.as_mut().waker.lock().unwrap();
-            match waker_locked.as_mut() {
-                None => *waker_locked = Some(waker.clone()),
-                Some(w) => w.clone_from(waker),
-            }
-        }
+        drop(unsafe { self.0.as_ref() }.replace_waker(waker.clone()));
     }
 }
 
@@ -183,8 +191,8 @@ unsafe impl<T: Send, A: Send> Sync for SlotWriter<T, A> {}
 
 impl<T, A> SlotWriter<T, A> {
     #[inline]
-    pub fn write(mut self, data: T) {
-        if unsafe { self.0.as_mut() }.write(data).is_none() {
+    pub fn write(self, data: T) {
+        if unsafe { self.0.as_ref() }.write(data).is_none() {
             let waker = unsafe { self.0.as_ref().waker.lock().unwrap().take() };
             if let Some(waker) = waker {
                 drop(self);
@@ -209,12 +217,12 @@ impl<T, A> SlotWriter<T, A> {
 
     #[inline]
     pub(crate) fn attach(&mut self, attachment: A) -> &mut A {
-        unsafe { self.0.as_mut() }.attachment.insert(attachment)
+        unsafe { (*self.0.as_ref().attachment.get()).insert(attachment) }
     }
 
     #[inline]
     pub(crate) fn set_waker(&mut self, waker: Waker) {
-        unsafe { *self.0.as_mut().waker.lock().unwrap() = Some(waker) };
+        drop(unsafe { self.0.as_ref() }.replace_waker(waker));
     }
 }
 
@@ -237,8 +245,9 @@ impl<T, A> Drop for SlotWriter<T, A> {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
+    use std::sync::{mpsc, Arc};
     use std::task::Wake;
+    use std::time::Duration;
 
     use super::*;
 
@@ -263,6 +272,18 @@ mod tests {
         writer.write(42);
         assert_eq!(reader.read(), Some(42));
         // data can only be read once
+        assert!(reader.read().is_none());
+    }
+
+    #[test]
+    fn value_can_be_read_before_the_writer_is_dropped() {
+        // `SlotWriter::write` takes the waker before it drops the writer. A
+        // reader that sets its waker in between is not woken, so it must
+        // already see the value.
+        let (reader, writer) = new_atomic_slot::<u32, ()>();
+        assert!(unsafe { writer.0.as_ref() }.write(1).is_none());
+        assert_eq!(reader.read(), Some(1));
+        drop(writer);
         assert!(reader.read().is_none());
     }
 
@@ -332,6 +353,34 @@ mod tests {
         writer.write(1);
         assert!(woken.load(Ordering::SeqCst));
         assert_eq!(reader.read(), Some(1));
+    }
+
+    #[test]
+    fn slot_can_be_written_from_drop_of_replaced_waker() {
+        struct WriteOnDrop(Option<SlotWriter<u32>>);
+
+        impl Wake for WriteOnDrop {
+            fn wake(self: Arc<Self>) {
+                unreachable!("replaced before the write");
+            }
+        }
+
+        impl Drop for WriteOnDrop {
+            fn drop(&mut self) {
+                self.0.take().unwrap().write(1);
+            }
+        }
+
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut reader, writer) = new_atomic_slot::<u32, ()>();
+            reader.set_waker(&Arc::new(WriteOnDrop(Some(writer))).into());
+            // Drops the waker above, which writes to the slot.
+            reader.set_waker(Waker::noop());
+            done.send(reader.read()).unwrap();
+        });
+        // With a timeout, a deadlock fails the test instead of hanging it.
+        assert_eq!(finished.recv_timeout(Duration::from_secs(10)), Ok(Some(1)));
     }
 
     #[test]

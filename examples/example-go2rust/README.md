@@ -11,10 +11,10 @@ In this demo, we will call rust from go. Rust is compiled as a statically/dynami
 
     ```toml
     [dependencies]
-    rust2go = { version = "0.4.0" }
+    rust2go = { version = "0.5" }
 
     [build-dependencies]
-    rust2go = { version = "0.4.0", features = ["build"] }
+    rust2go = { version = "0.5", features = ["build"] }
     ```
 
     And also install commandline tool:

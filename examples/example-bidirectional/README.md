@@ -13,10 +13,10 @@ In this demo, we will call go from rust, and call rust within the go handler.
 
     ```toml
     [dependencies]
-    rust2go = { version = "0.4.0" }
+    rust2go = { version = "0.5" }
 
     [build-dependencies]
-    rust2go = { version = "0.4.0", features = ["build"] }
+    rust2go = { version = "0.5", features = ["build"] }
     ```
 
     And also install commandline tool:

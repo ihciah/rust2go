@@ -97,6 +97,8 @@ Note: Since golang may scan the stack, and when it meets peer pointer, it may pa
   - For >=1.20: generate golang code normally
 - Rust: >=1.75 if you want to use async; crates using rust2go may use edition 2021 or 2024 (edition 2024 requires Rust >=1.85)
 
+The Go module and the Rust crates have to match. Use the same minor version for both, for example `go get github.com/ihciah/rust2go@v0.5` with `rust2go = "0.5"`. Patch versions may differ.
+
 ## Platform Support
 
 - Linux, macOS and Windows are supported.

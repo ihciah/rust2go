@@ -10,7 +10,7 @@ The `build` feature of the `rust2go` crate provides a `Builder` that compiles yo
 
 ```toml
 [build-dependencies]
-rust2go = { version = "0.4", features = ["build"] }
+rust2go = { version = "0.5", features = ["build"] }
 ```
 
 ## Minimal setup

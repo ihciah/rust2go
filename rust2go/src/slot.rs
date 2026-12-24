@@ -127,6 +127,13 @@ impl<T, A> SlotInner<T, A> {
         unsafe { self.data.as_mut_ptr().write(data) };
         None
     }
+
+    /// Returns the old waker instead of dropping it while the lock is held:
+    /// dropping a waker, like cloning one, may run code that uses this slot.
+    #[inline]
+    fn replace_waker(&self, waker: Waker) -> Option<Waker> {
+        self.waker.lock().unwrap().replace(waker)
+    }
 }
 
 #[repr(transparent)]
@@ -150,13 +157,7 @@ impl<T, A> SlotReader<T, A> {
 
     #[inline]
     pub(crate) fn set_waker(&mut self, waker: &Waker) {
-        unsafe {
-            let mut waker_locked = self.0.as_mut().waker.lock().unwrap();
-            match waker_locked.as_mut() {
-                None => *waker_locked = Some(waker.clone()),
-                Some(w) => w.clone_from(waker),
-            }
-        }
+        drop(unsafe { self.0.as_ref() }.replace_waker(waker.clone()));
     }
 }
 
@@ -214,7 +215,7 @@ impl<T, A> SlotWriter<T, A> {
 
     #[inline]
     pub(crate) fn set_waker(&mut self, waker: Waker) {
-        unsafe { *self.0.as_mut().waker.lock().unwrap() = Some(waker) };
+        drop(unsafe { self.0.as_ref() }.replace_waker(waker));
     }
 }
 
@@ -237,8 +238,9 @@ impl<T, A> Drop for SlotWriter<T, A> {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
+    use std::sync::{mpsc, Arc};
     use std::task::Wake;
+    use std::time::Duration;
 
     use super::*;
 
@@ -332,6 +334,34 @@ mod tests {
         writer.write(1);
         assert!(woken.load(Ordering::SeqCst));
         assert_eq!(reader.read(), Some(1));
+    }
+
+    #[test]
+    fn slot_can_be_written_from_drop_of_replaced_waker() {
+        struct WriteOnDrop(Option<SlotWriter<u32>>);
+
+        impl Wake for WriteOnDrop {
+            fn wake(self: Arc<Self>) {
+                unreachable!("replaced before the write");
+            }
+        }
+
+        impl Drop for WriteOnDrop {
+            fn drop(&mut self) {
+                self.0.take().unwrap().write(1);
+            }
+        }
+
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut reader, writer) = new_atomic_slot::<u32, ()>();
+            reader.set_waker(&Arc::new(WriteOnDrop(Some(writer))).into());
+            // Drops the waker above, which writes to the slot.
+            reader.set_waker(Waker::noop());
+            done.send(reader.read()).unwrap();
+        });
+        // With a timeout, a deadlock fails the test instead of hanging it.
+        assert_eq!(finished.recv_timeout(Duration::from_secs(10)), Ok(Some(1)));
     }
 
     #[test]

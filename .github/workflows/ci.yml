@@ -16,16 +16,10 @@ env:
   RUSTC_WRAPPER: sccache
   CC: sccache clang
   CXX: sccache clang++
-  # Go toolchain for CI. "stable" is a setup-go alias that always resolves
-  # to the latest Go release, independent of the runner image's preinstalled
-  # version; only the minimum supported toolchain is pinned to a literal.
+  # Go toolchain for the coverage job; the go job has its own version matrix.
+  # "stable" is a setup-go alias that always resolves to the latest Go
+  # release, independent of the runner image's preinstalled version.
   GO_VERSION: "stable"
-  # Oldest supported Go toolchain (the go.mod minimum); the go job runs it
-  # to exercise the --go118 compatibility code path. Bump only when the
-  # minimum-version policy changes.
-  # The go job's matrix repeats these two values as literals because
-  # matrix definitions cannot reference env contexts -- keep them in sync.
-  GO_MIN_VERSION: "1.18"
 jobs:
   test:
     name: build-and-test
@@ -99,46 +93,68 @@ jobs:
             diff -u examples/shared/impl.go.tmpl "examples/$ex/go/impl.go"
           done
 
+  # Lists the Go versions for the go job, so that a new release is tested as
+  # soon as it is out, without editing this file.
+  go-versions:
+    name: list Go versions
+    runs-on: ubuntu-latest
+    outputs:
+      all: ${{ steps.list.outputs.all }}
+      oldest: ${{ fromJSON(steps.list.outputs.all)[0] }}
+      latest: ${{ steps.list.outputs.latest }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: List minor releases from the go.mod minimum on
+        id: list
+        # Unlike the default shell, this one fails if curl does.
+        shell: bash
+        run: |
+          min="$(awk '$1 == "go" { print $2 }' go.mod)"
+          all="$(curl -fsSL --retry 3 'https://go.dev/dl/?mode=json&include=all' | jq -c --arg min "$min" '
+            def minor: capture("(?<x>[0-9]+)\\.(?<y>[0-9]+)") | [.x, .y | tonumber];
+            [.[] | select(.stable and (.version | contains("."))) | .version | minor]
+            | unique
+            | map(select(. >= ($min | minor)) | join("."))')"
+          echo "all=$all" | tee -a "$GITHUB_OUTPUT"
+          echo "latest=$(jq -r 'last' <<< "$all")" | tee -a "$GITHUB_OUTPUT"
+
   go:
     name: go ${{ matrix.go-version }} (${{ matrix.os }})
+    needs: go-versions
     runs-on: ${{ matrix.os }}
     env:
       GODEBUG: invalidptr=0
-      # The workflow-level CC/CXX point at sccache for the Rust jobs; this
-      # job has no sccache, so reset them to cgo's per-OS defaults (empty
-      # means unset for go/build).
+      # The workflow-level CC/CXX/RUSTC_WRAPPER point at sccache for the Rust
+      # jobs; this job has no sccache, so reset them (empty means unset, which
+      # gives cgo its per-OS default compilers).
       CC: ""
       CXX: ""
+      RUSTC_WRAPPER: ""
     strategy:
       fail-fast: false
       matrix:
+        # Every minor release of Go: asmcall reads runtime structs at
+        # hard-coded offsets, so any release can break it.
+        os: [ubuntu-latest]
+        go-version: ${{ fromJSON(needs.go-versions.outputs.all) }}
+        # macOS has its own workflow, macos.yml.
         include:
-          # The go-version literals mirror env.GO_VERSION / env.GO_MIN_VERSION
-          # (see the comment there). `gates: true` marks the legs that also
-          # run the gofmt/vet gates.
-          - os: ubuntu-latest
-            go-version: "stable"
-            gates: true
-          - os: ubuntu-latest
-            go-version: "1.18"
-          # linux/arm64 leg: the amd64 and arm64 trampolines differ in how
+          # linux/arm64 legs: the amd64 and arm64 trampolines differ in how
           # return addresses are handled (stack vs LR), so the asmcall tests
-          # need real coverage on both ISAs, not just amd64.
+          # need real coverage on both ISAs, not just amd64. The runtime
+          # struct offsets are the same on both, so the two ends of the
+          # version range are enough here.
           - os: ubuntu-24.04-arm
-            go-version: "stable"
-          # macos-latest is arm64: exercises the arm64 assembly path of
-          # asmcall (trampoline tests included), which the amd64 ubuntu legs
-          # never build.
-          - os: macos-latest
-            go-version: "stable"
-            gates: true
+            go-version: ${{ needs.go-versions.outputs.oldest }}
+          - os: ubuntu-24.04-arm
+            go-version: ${{ needs.go-versions.outputs.latest }}
           # windows-latest (amd64): asmcall/cgocall-only leg. amd64.s has a Win64
           # calling-convention path (args in CX/DX/R8, selected via
           # GOOS_windows) that no other leg exercises. mem-ring is unix-only
           # and test/go depends on it, so only ./asmcall/... and
           # ./cgocall/... run here.
           - os: windows-latest
-            go-version: "stable"
+            go-version: ${{ needs.go-versions.outputs.latest }}
     steps:
       - uses: actions/checkout@v7
       - name: Setup Go
@@ -147,7 +163,7 @@ jobs:
           go-version: ${{ matrix.go-version }}
           check-latest: true
       - name: gofmt check
-        if: matrix.gates && matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && matrix.go-version == needs.go-versions.outputs.latest
         run: |
           unformatted="$(gofmt -l .)"
           if [ -n "$unformatted" ]; then
@@ -161,7 +177,7 @@ jobs:
       # analyzer is disabled for both modules. The matching runtime check is
       # already off (invalidptr=0 above).
       - name: go vet
-        if: matrix.gates
+        if: matrix.os == 'ubuntu-latest' && matrix.go-version == needs.go-versions.outputs.latest
         run: |
           go vet -unsafeptr=false ./...
           (cd test/go && go vet -unsafeptr=false ./...)
@@ -180,6 +196,24 @@ jobs:
       - name: go test (windows)
         if: matrix.os == 'windows-latest'
         run: go test ./asmcall/... ./cgocall/...
+      # The steps above never cross the FFI boundary to Rust. Run the test
+      # crate too: it links the Go code built by this Go version into a Rust
+      # binary and calls it from there.
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        if: runner.os == 'Linux'
+      - name: cargo test (Rust and Go together)
+        if: runner.os == 'Linux'
+        run: cargo test -p test
+      # The committed gen.go is the --go118 flavor. Newer versions also support
+      # the default flavor, which needs language version 1.20 for unsafe.String.
+      - name: go test (default codegen)
+        if: runner.os == 'Linux' && !contains(fromJSON('["1.18", "1.19"]'), matrix.go-version)
+        run: |
+          cargo run -p rust2go-cli -- --src test/src/user.rs --dst test/go/gen.go
+          go work edit -go=1.20
+          cd test/go
+          go mod edit -go=1.20
+          go test ./...
 
   coverage:
     name: coverage

@@ -1,0 +1,38 @@
+name: macOS without runner
+# Counts the macOS check as passed when GitHub cancelled it because no runner was
+# available. Such a run says nothing about the code, but shows up as failed. The
+# conclusion of a run cannot be changed, so replace the run with a commit status.
+#
+# workflow_run always uses the version of this file on the default branch and
+# has a write token even for pull requests from forks, so never check out or run
+# code from the pull request here.
+"on":
+  workflow_run:
+    workflows: [macOS]
+    types: [completed]
+permissions:
+  actions: write
+  statuses: write
+jobs:
+  mark-as-passed:
+    if: github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Replace the run if no attempt got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: repos/${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          run="$REPO/actions/runs/$RUN_ID"
+          # filter=all: deleting the run also deletes its earlier attempts, so none
+          # of them may have had a runner.
+          no_runner="$(gh api "$run/jobs?filter=all&per_page=100" --jq '.total_count > 0 and all(.jobs[]; .runner_id == 0)')"
+          if [ "$no_runner" = true ]; then
+            # Delete last: without the run, a failed attempt cannot be repeated.
+            gh api "$REPO/statuses/$SHA" -f state=success \
+              -f context="go stable (macos-latest)" \
+              -f description="Skipped: no runner was available"
+            gh api -X DELETE "$run"
+          fi

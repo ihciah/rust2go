@@ -60,6 +60,23 @@ pub struct Optional {
     pub optional: Option<String>,
 }
 
+// Go reads the next two structs with their C layout, which is not the one they
+// have in Rust. Here rustc moves `size` to the front.
+#[derive(rust2go::R2G, Clone)]
+pub struct Reordered {
+    pub kind: u8,
+    pub size: u32,
+    pub flag: u8,
+}
+
+// Takes 16 bytes in Rust, but 8 in Go, which does not know the alignment.
+#[derive(rust2go::R2G, Clone, Debug, PartialEq)]
+#[repr(C, align(16))]
+pub struct OverAligned {
+    pub id: u32,
+    pub tag: u8,
+}
+
 /// Supported: snake_case、lowerCamelCase、UpperCamelCase、kebab-case、
 /// SHOUTY_SNAKE_CASE、SHOUTY-KEBAB-CASE、Title Case、Train-Case
 #[rust2go::r2g_struct_tag(json = "snake_case", yaml = "lowerCamelCase")]
@@ -112,6 +129,12 @@ pub trait TestCall {
     fn oneway_ping(user: &User);
     fn oneway_ping_count() -> usize;
     fn optional_test(optional: Optional) -> Optional;
+    fn describe_lists(
+        reordered: &Vec<Reordered>,
+        over_aligned: &Vec<OverAligned>,
+        references: &Vec<&Reordered>,
+    ) -> String;
+    fn over_aligned_list() -> Vec<OverAligned>;
 
     async fn preserve_struct_attrs_test(
         data: &PreserveStructAttrsRequest,

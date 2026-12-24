@@ -62,7 +62,44 @@ impl Writer {
     }
 }
 
-pub trait ToRef {
+/// Conversion of an owned value to the ref form that crosses the FFI boundary.
+///
+/// Structs get it from `#[derive(R2G)]`, which needs no `unsafe` from the user.
+///
+/// # Safety
+/// [`calc_ref`](ToRef::calc_ref) allocates the size reported by `to_size`, and
+/// `to_ref` fills that buffer without bounds checks. For any value, an
+/// implementation must guarantee that:
+///
+/// - `to_size` adds at least the number of bytes that `to_ref` takes from the
+///   buffer.
+/// - `to_ref` takes none unless `MEM_TYPE` is [`MemType::Complex`]: the other
+///   types get no buffer.
+/// - `MEM_TYPE` is [`MemType::Primitive`] only if a `Self` in memory can be read
+///   as a `Self::Ref`: `Vec<Self>` then passes its own elements to the reader.
+/// - `Ref` needs no more alignment than `u64`, which is what the buffer has.
+/// - The returned `Ref` only points to data that lives as long as `self` and
+///   the buffer do.
+/// - `calc_size` and `calc_ref` keep their provided behavior if overridden.
+///
+/// Implementing it without `unsafe` is an error, since a wrong size like this
+/// one makes `to_ref` write out of bounds:
+///
+/// ```compile_fail,E0200
+/// use rust2go_convert::{ListRef, MemType, ToRef, Writer};
+///
+/// struct Names(Vec<String>);
+///
+/// impl ToRef for Names {
+///     const MEM_TYPE: MemType = MemType::Complex;
+///     type Ref = ListRef;
+///     fn to_size(&self, _: &mut usize) {}
+///     fn to_ref(&self, buffer: &mut Writer) -> ListRef {
+///         self.0.to_ref(buffer)
+///     }
+/// }
+/// ```
+pub unsafe trait ToRef {
     const MEM_TYPE: MemType;
 
     type Ref;
@@ -75,24 +112,35 @@ pub trait ToRef {
         self.to_size(&mut size);
         size
     }
+    /// Returns the ref form and the buffer it may point to.
+    ///
+    /// The buffer only keeps that memory alive. Its length is 0, because the
+    /// refs in it contain padding, which must not be read as `u8`.
     #[inline]
     fn calc_ref(&self) -> (Vec<u8>, Self::Ref) {
         if matches!(Self::MEM_TYPE, MemType::Complex) {
-            let size = self.calc_size();
-            let mut buffer = Vec::with_capacity(size);
-            let ref_ = self.to_ref(&mut unsafe { Writer::new(buffer.as_ptr() as _) });
-            unsafe { buffer.set_len(size) };
+            // Refs are read in place, but `Vec<u8>` does not align them.
+            let mut buffer = Vec::with_capacity(self.calc_size() + REF_ALIGN - 1);
+            let ptr: *mut u8 = buffer.as_mut_ptr();
+            let skipped = (ptr as usize).wrapping_neg() % REF_ALIGN;
+            // SAFETY: at most `REF_ALIGN - 1` bytes are skipped, which leaves
+            // `calc_size` bytes, and `to_ref` does not take more.
+            let mut writer = unsafe { Writer::new(ptr.add(skipped)) };
+            let ref_ = self.to_ref(&mut writer);
             (buffer, ref_)
         } else {
             let buffer = Vec::new();
+            // SAFETY: `to_ref` only writes if `MEM_TYPE` is `Complex`.
             let ref_ = self.to_ref(&mut unsafe { Writer::new(buffer.as_ptr() as _) });
             (buffer, ref_)
         }
     }
 }
 
-impl<T: ToRef> ToRef for &T {
-    const MEM_TYPE: MemType = T::MEM_TYPE;
+// SAFETY: forwards to `T`, but is never `Primitive`: a reference in memory is a
+// pointer, not a `T::Ref`.
+unsafe impl<T: ToRef> ToRef for &T {
+    const MEM_TYPE: MemType = MemType::SimpleWrapper.max(T::MEM_TYPE);
     type Ref = T::Ref;
 
     #[inline]
@@ -136,15 +184,27 @@ impl DataView {
 #[repr(transparent)]
 pub struct ListRef(DataView);
 
+/// Largest alignment of a ref form.
+const REF_ALIGN: usize = std::mem::align_of::<u64>();
+
+/// Bytes a list of `len` refs takes in the buffer, rounded up so that whatever
+/// follows the list is aligned too.
+const fn list_size<Ref>(len: usize) -> usize {
+    (len * std::mem::size_of::<Ref>()).next_multiple_of(REF_ALIGN)
+}
+
 // Owned to Ref
 // Vec<T> -> ListRef
-impl<T: ToRef> ToRef for Vec<T> {
+// SAFETY: a `Complex` list writes one `T::Ref` per element plus what the
+// elements write, and `to_size` counts both. Otherwise `T` is `Primitive`, so
+// the list points to its own elements and writes nothing.
+unsafe impl<T: ToRef> ToRef for Vec<T> {
     const MEM_TYPE: MemType = T::MEM_TYPE.next();
     type Ref = ListRef;
 
     fn to_size(&self, acc: &mut usize) {
         if matches!(Self::MEM_TYPE, MemType::Complex) {
-            *acc += self.len() * std::mem::size_of::<T::Ref>();
+            *acc += list_size::<T::Ref>(self.len());
             self.iter().for_each(|elem| elem.to_size(acc));
         }
     }
@@ -156,7 +216,7 @@ impl<T: ToRef> ToRef for Vec<T> {
             // prevent passing NonNull::dangling() to Go when self.is_empty()
             data.0.ptr = writer.as_ptr().cast();
             unsafe {
-                let mut children = writer.reserve(self.len() * std::mem::size_of::<T::Ref>());
+                let mut children = writer.reserve(list_size::<T::Ref>(self.len()));
                 self.iter()
                     .for_each(|elem| children.put(ToRef::to_ref(elem, writer)));
             }
@@ -179,13 +239,14 @@ impl<T: FromRef> FromRef for Vec<T> {
 
 // Owned to Ref
 // Option<T> -> ListRef
-impl<T: ToRef> ToRef for Option<T> {
+// SAFETY: same as `Vec<T>`, with at most one element.
+unsafe impl<T: ToRef> ToRef for Option<T> {
     const MEM_TYPE: MemType = T::MEM_TYPE.next();
     type Ref = ListRef;
 
     fn to_size(&self, acc: &mut usize) {
         if matches!(Self::MEM_TYPE, MemType::Complex) {
-            *acc += self.as_slice().len() * std::mem::size_of::<T::Ref>();
+            *acc += list_size::<T::Ref>(self.as_slice().len());
             self.iter().for_each(|elem| elem.to_size(acc));
         }
     }
@@ -198,7 +259,7 @@ impl<T: ToRef> ToRef for Option<T> {
             // prevent passing NonNull::dangling() to Go when slice.is_empty()
             data.0.ptr = writer.as_ptr().cast();
             unsafe {
-                let mut children = writer.reserve(slice.len() * std::mem::size_of::<T::Ref>());
+                let mut children = writer.reserve(list_size::<T::Ref>(slice.len()));
                 self.iter()
                     .for_each(|elem| children.put(ToRef::to_ref(elem, writer)));
             }
@@ -223,7 +284,8 @@ impl<T: FromRef> FromRef for Option<T> {
 #[repr(transparent)]
 pub struct StringRef(DataView);
 
-impl ToRef for String {
+// SAFETY: writes nothing and points to the string's own bytes.
+unsafe impl ToRef for String {
     const MEM_TYPE: MemType = MemType::SimpleWrapper;
     type Ref = StringRef;
 
@@ -251,7 +313,8 @@ impl FromRef for String {
 macro_rules! primitive_impl {
     ($(($ty:ty, $c:literal, $go:literal, $conv:literal)),*) => {
         $(
-            impl ToRef for $ty {
+            // SAFETY: writes nothing, and `Ref` is the type itself.
+            unsafe impl ToRef for $ty {
                 const MEM_TYPE: MemType = MemType::Primitive;
                 type Ref = $ty;
 
@@ -288,7 +351,10 @@ macro_rules! tuple_impl {
         tuple_impl!(@! [$(($ty, $name))*]);
     };
     (@# $(($ty:ident, $name:tt)),*) => {
-        impl<$($ty,)*> ToRef for ($($ty,)*) where $($ty:ToRef,)* {
+        // SAFETY: sizes and writes are the sums of the fields' ones, and the
+        // largest field `MEM_TYPE` tells if there are any. `Primitive` tuples in
+        // a `Vec` have no reader: neither `FromRef` nor Go supports tuples.
+        unsafe impl<$($ty,)*> ToRef for ($($ty,)*) where $($ty:ToRef,)* {
             const MEM_TYPE: MemType = MemType::Primitive$(.max($ty::MEM_TYPE))*;
             type Ref = ($($ty::Ref,)*);
 
@@ -338,7 +404,8 @@ tuple_impl!(
 
 // The tuple macros above start at arity 1; zero-parameter trait functions
 // still need these (the generated code builds `CopyStruct(())` for them).
-impl ToRef for () {
+// SAFETY: writes nothing, and `Ref` is the type itself.
+unsafe impl ToRef for () {
     const MEM_TYPE: MemType = MemType::Primitive;
     type Ref = ();
 
@@ -427,7 +494,9 @@ macro_rules! copy_struct_for_tuple {
         copy_struct_for_tuple!(@! [$(($ty, $name))*]);
     };
     (@# $(($ty:ident, $name:tt)),*) => {
-        impl<$($ty,)*> ToRef for CopyStruct<($($ty,)*)> where $($ty:ToRef,)* {
+        // SAFETY: writes the `Ref` of each field plus what the fields write
+        // (nothing unless one is `Complex`), and `to_size` counts both.
+        unsafe impl<$($ty,)*> ToRef for CopyStruct<($($ty,)*)> where $($ty:ToRef,)* {
             // Complex since we need buffer
             const MEM_TYPE: MemType = MemType::Complex;
             type Ref = *const u8;
@@ -482,7 +551,8 @@ copy_struct_for_tuple!(
 
 // Zero-parameter trait functions generate `CopyStruct(())`; the macro above
 // starts at arity 1.
-impl ToRef for CopyStruct<()> {
+// SAFETY: there are no fields, so nothing is counted or written.
+unsafe impl ToRef for CopyStruct<()> {
     // Complex since we need buffer
     const MEM_TYPE: MemType = MemType::Complex;
     type Ref = *const u8;
@@ -643,7 +713,7 @@ mod tests {
         let size = v.calc_size();
         assert_eq!(size, 3 * std::mem::size_of::<StringRef>());
         let (buf, r) = v.calc_ref();
-        assert_eq!(buf.len(), size);
+        assert!(buf.capacity() >= size);
         assert_eq!(Vec::<String>::from_ref(&r), v);
 
         // empty complex vec -> null ptr
@@ -654,6 +724,17 @@ mod tests {
     }
 
     #[test]
+    fn list_of_references_roundtrip() {
+        // The elements are pointers, so they cannot be read in place as `u8`,
+        // and their 3 bytes in the buffer must not misalign the next list.
+        let v = (vec![&1u8, &2, &3], Some(&4u8), vec!["x".to_string()]);
+        let (_buf, r) = v.calc_ref();
+        assert_eq!(Vec::<u8>::from_ref(&r.0), [1, 2, 3]);
+        assert_eq!(Option::<u8>::from_ref(&r.1), Some(4));
+        assert_eq!(Vec::<String>::from_ref(&r.2), ["x"]);
+    }
+
+    #[test]
     fn vec_vec_roundtrip() {
         let v = vec![vec![1u32, 2], vec![], vec![3, 4, 5]];
         assert!(matches!(
@@ -661,7 +742,7 @@ mod tests {
             MemType::Complex
         ));
         let (buf, r) = v.calc_ref();
-        assert_eq!(buf.len(), v.calc_size());
+        assert!(buf.capacity() >= v.calc_size());
         assert_eq!(Vec::<Vec<u32>>::from_ref(&r), v);
     }
 
@@ -673,7 +754,7 @@ mod tests {
             MemType::Complex
         ));
         let (buf, r) = some.calc_ref();
-        assert_eq!(buf.len(), std::mem::size_of::<StringRef>());
+        assert!(buf.capacity() >= std::mem::size_of::<StringRef>());
         assert_eq!(Option::<String>::from_ref(&r), some);
 
         // None -> null ptr
@@ -736,7 +817,7 @@ mod tests {
             std::mem::size_of::<u32>() + std::mem::size_of::<u64>()
         );
         let (buf, ptr) = s.calc_ref();
-        assert_eq!(buf.len(), size);
+        assert!(buf.capacity() >= size);
         assert!(!ptr.is_null());
         let a = unsafe { std::ptr::read_unaligned(ptr as *const u32) };
         let b = unsafe { std::ptr::read_unaligned(ptr.add(4) as *const u64) };
@@ -752,7 +833,7 @@ mod tests {
             std::mem::size_of::<StringRef>() + std::mem::size_of::<u32>()
         );
         let (buf, ptr) = s.calc_ref();
-        assert_eq!(buf.len(), size);
+        assert!(buf.capacity() >= size);
         assert!(!ptr.is_null());
         let sr = unsafe { std::ptr::read_unaligned(ptr as *const StringRef) };
         assert_eq!(String::from_ref(&sr), "hello");

@@ -461,6 +461,36 @@ mod tests {
     }
 
     #[test]
+    fn lists_have_the_layout_go_expects() {
+        let reordered = vec![
+            Reordered {
+                kind: 1,
+                size: 1_000_000,
+                flag: 2,
+            },
+            Reordered {
+                kind: 3,
+                size: 2_000_000,
+                flag: 4,
+            },
+        ];
+        let over_aligned = vec![OverAligned { id: 5, tag: 6 }, OverAligned { id: 7, tag: 8 }];
+        let references = vec![&reordered[1], &reordered[0]];
+        assert_eq!(
+            TestCallImpl::describe_lists(&reordered, &over_aligned, &references),
+            "[{kind:1 size:1000000 flag:2} {kind:3 size:2000000 flag:4}] \
+             [{id:5 tag:6} {id:7 tag:8}] \
+             [{kind:3 size:2000000 flag:4} {kind:1 size:1000000 flag:2}]"
+        );
+
+        // The other direction: Go allocates the list and Rust reads it.
+        assert_eq!(
+            TestCallImpl::over_aligned_list(),
+            [OverAligned { id: 1, tag: 2 }, OverAligned { id: 3, tag: 4 }]
+        );
+    }
+
+    #[test]
     fn g2r_counter_register_once() {
         // The counter methods are invoked from Go through the g2r bindings;
         // exercise them directly as well.

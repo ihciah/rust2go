@@ -251,6 +251,10 @@ jobs:
         run: rustup component add rustfmt
       - name: Install clippy
         run: rustup component add clippy
+      # Must run before any other cargo command: those silently rewrite an
+      # outdated Cargo.lock instead of failing.
+      - name: Check Cargo.lock is up to date
+        run: cargo metadata --locked --format-version 1 > /dev/null
       - run: cargo fmt --check
       # See the build-and-test job for why --all-features is not usable and
       # example-tokio-mem is linted separately.

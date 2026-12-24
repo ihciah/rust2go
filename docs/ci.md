@@ -35,6 +35,7 @@ The GitHub Actions workflow (`.github/workflows/ci.yml`) runs four jobs on every
 
 ### lint
 
+- **Lockfile freshness check**: `cargo metadata --locked` fails if a manifest change was committed without the matching `Cargo.lock` update.
 - `cargo fmt --check` and `cargo clippy ... -- --deny warnings` over the workspace, again with the feature-matrix split below.
 
 ## Workflow conventions

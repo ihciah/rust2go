@@ -106,9 +106,10 @@ pub fn r2g_derive(input: TokenStream) -> TokenStream {
         impl ::rust2go::FromRef for #type_name {
             type Ref = #ref_type_name;
 
-            fn from_ref(ref_: &Self::Ref) -> Self {
+            unsafe fn from_ref(ref_: &Self::Ref) -> Self {
                 Self {
-                    #(#owned_names: ::rust2go::FromRef::from_ref(&ref_.#owned_names),)*
+                    // SAFETY: the caller's guarantee covers the fields.
+                    #(#owned_names: unsafe { ::rust2go::FromRef::from_ref(&ref_.#owned_names) },)*
                 }
             }
         }

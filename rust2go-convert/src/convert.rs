@@ -154,9 +154,31 @@ unsafe impl<T: ToRef> ToRef for &T {
     }
 }
 
+/// Conversion of the ref form back to an owned value.
+///
+/// Structs get it from `#[derive(R2G)]`, which needs no `unsafe` from the user.
 pub trait FromRef {
     type Ref;
-    fn from_ref(ref_: &Self::Ref) -> Self;
+
+    /// Copies everything `ref_` points to into an owned value.
+    ///
+    /// # Safety
+    /// Every pointer in `ref_` with a length other than 0, also in the elements
+    /// of its lists, must be aligned and point to that many valid elements of
+    /// the expected type. They must stay alive and unchanged during the call.
+    ///
+    /// If `Self` also implements [`ToRef`], the result of its
+    /// [`calc_ref`](ToRef::calc_ref) meets this while both the original value
+    /// and the buffer are alive. The compiler does not check that, so calling
+    /// this without `unsafe` is an error. Here both are already gone:
+    ///
+    /// ```compile_fail,E0133
+    /// use rust2go_convert::{FromRef, ToRef};
+    ///
+    /// let (_, ref_) = vec!["a".to_string()].calc_ref();
+    /// Vec::<String>::from_ref(&ref_);
+    /// ```
+    unsafe fn from_ref(ref_: &Self::Ref) -> Self;
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -228,12 +250,15 @@ unsafe impl<T: ToRef> ToRef for Vec<T> {
 impl<T: FromRef> FromRef for Vec<T> {
     type Ref = ListRef;
 
-    fn from_ref(ref_: &Self::Ref) -> Self {
+    unsafe fn from_ref(ref_: &Self::Ref) -> Self {
         if ref_.0.len == 0 {
             return Vec::new();
         }
+        // SAFETY: guaranteed by the caller.
         let slice = unsafe { std::slice::from_raw_parts(ref_.0.ptr.cast(), ref_.0.len) };
-        slice.iter().map(FromRef::from_ref).collect()
+        // SAFETY: the caller's guarantee covers the elements.
+        let owned = slice.iter().map(|elem| unsafe { T::from_ref(elem) });
+        owned.collect()
     }
 }
 
@@ -271,12 +296,14 @@ unsafe impl<T: ToRef> ToRef for Option<T> {
 impl<T: FromRef> FromRef for Option<T> {
     type Ref = ListRef;
 
-    fn from_ref(ref_: &Self::Ref) -> Self {
+    unsafe fn from_ref(ref_: &Self::Ref) -> Self {
         if ref_.0.len == 0 {
             return None;
         }
+        // SAFETY: guaranteed by the caller.
         let slice = unsafe { std::slice::from_raw_parts(ref_.0.ptr.cast(), ref_.0.len) };
-        slice.iter().map(FromRef::from_ref).next()
+        // SAFETY: the caller's guarantee covers the element.
+        slice.first().map(|elem| unsafe { T::from_ref(elem) })
     }
 }
 
@@ -301,10 +328,11 @@ unsafe impl ToRef for String {
 impl FromRef for String {
     type Ref = StringRef;
 
-    fn from_ref(ref_: &Self::Ref) -> Self {
+    unsafe fn from_ref(ref_: &Self::Ref) -> Self {
         if ref_.0.len == 0 {
             return String::new();
         }
+        // SAFETY: guaranteed by the caller.
         let slice = unsafe { std::slice::from_raw_parts(ref_.0.ptr.cast(), ref_.0.len) };
         String::from_utf8_lossy(slice).into_owned()
     }
@@ -330,7 +358,7 @@ macro_rules! primitive_impl {
             impl FromRef for $ty {
                 type Ref = $ty;
 
-                fn from_ref(ref_: &Self::Ref) -> Self {
+                unsafe fn from_ref(ref_: &Self::Ref) -> Self {
                     *ref_
                 }
             }
@@ -419,7 +447,7 @@ unsafe impl ToRef for () {
 impl FromRef for () {
     type Ref = ();
 
-    fn from_ref(_: &Self::Ref) -> Self {}
+    unsafe fn from_ref(_: &Self::Ref) -> Self {}
 }
 
 #[inline]
@@ -570,6 +598,11 @@ unsafe impl ToRef for CopyStruct<()> {
 mod tests {
     use super::*;
 
+    fn own<T: FromRef>(ref_: &T::Ref) -> T {
+        // SAFETY: the tests keep the original value and the buffer alive.
+        unsafe { T::from_ref(ref_) }
+    }
+
     #[test]
     fn unit_refs_roundtrip() {
         // Zero-parameter trait functions generate CopyStruct(()).
@@ -577,7 +610,7 @@ mod tests {
         assert!(buf.is_empty());
         let (buf, ()) = ().calc_ref();
         assert!(buf.is_empty());
-        assert_eq!(<() as FromRef>::from_ref(&()), ());
+        assert_eq!(own::<()>(&()), ());
     }
 
     #[test]
@@ -649,7 +682,7 @@ mod tests {
                 assert!(matches!(<$ty as ToRef>::MEM_TYPE, MemType::Primitive));
                 let (buf, r) = v.calc_ref();
                 assert!(buf.is_empty());
-                assert_eq!(<$ty as FromRef>::from_ref(&r), v);
+                assert_eq!(own::<$ty>(&r), v);
             })* };
         }
         case!(
@@ -668,14 +701,14 @@ mod tests {
         ));
         let (buf, r) = s.calc_ref();
         assert!(buf.is_empty());
-        assert_eq!(String::from_ref(&r), s);
+        assert_eq!(own::<String>(&r), s);
 
         // empty string -> null ptr
         let empty = String::new();
         let (_, r) = empty.calc_ref();
         assert!(r.0.ptr.is_null());
         assert_eq!(r.0.len, 0);
-        assert_eq!(String::from_ref(&r), String::new());
+        assert_eq!(own::<String>(&r), String::new());
     }
 
     #[test]
@@ -683,7 +716,7 @@ mod tests {
         let s = "hello".to_string();
         let rs = &s;
         let (_, r) = rs.calc_ref();
-        assert_eq!(String::from_ref(&r), s);
+        assert_eq!(own::<String>(&r), s);
     }
 
     #[test]
@@ -696,14 +729,14 @@ mod tests {
         let (buf, r) = v.calc_ref();
         assert!(buf.is_empty());
         assert_eq!(r.0.len, 4);
-        assert_eq!(Vec::<u32>::from_ref(&r), v);
+        assert_eq!(own::<Vec<u32>>(&r), v);
 
         // empty vec -> null ptr
         let empty: Vec<u32> = Vec::new();
         let (_, r) = empty.calc_ref();
         assert!(r.0.ptr.is_null());
         assert_eq!(r.0.len, 0);
-        assert_eq!(Vec::<u32>::from_ref(&r), empty);
+        assert_eq!(own::<Vec<u32>>(&r), empty);
     }
 
     #[test]
@@ -714,13 +747,13 @@ mod tests {
         assert_eq!(size, 3 * std::mem::size_of::<StringRef>());
         let (buf, r) = v.calc_ref();
         assert!(buf.capacity() >= size);
-        assert_eq!(Vec::<String>::from_ref(&r), v);
+        assert_eq!(own::<Vec<String>>(&r), v);
 
         // empty complex vec -> null ptr
         let empty: Vec<String> = Vec::new();
         let (_, r) = empty.calc_ref();
         assert!(r.0.ptr.is_null());
-        assert_eq!(Vec::<String>::from_ref(&r), empty);
+        assert_eq!(own::<Vec<String>>(&r), empty);
     }
 
     #[test]
@@ -729,9 +762,9 @@ mod tests {
         // and their 3 bytes in the buffer must not misalign the next list.
         let v = (vec![&1u8, &2, &3], Some(&4u8), vec!["x".to_string()]);
         let (_buf, r) = v.calc_ref();
-        assert_eq!(Vec::<u8>::from_ref(&r.0), [1, 2, 3]);
-        assert_eq!(Option::<u8>::from_ref(&r.1), Some(4));
-        assert_eq!(Vec::<String>::from_ref(&r.2), ["x"]);
+        assert_eq!(own::<Vec<u8>>(&r.0), [1, 2, 3]);
+        assert_eq!(own::<Option<u8>>(&r.1), Some(4));
+        assert_eq!(own::<Vec<String>>(&r.2), ["x"]);
     }
 
     #[test]
@@ -743,7 +776,7 @@ mod tests {
         ));
         let (buf, r) = v.calc_ref();
         assert!(buf.capacity() >= v.calc_size());
-        assert_eq!(Vec::<Vec<u32>>::from_ref(&r), v);
+        assert_eq!(own::<Vec<Vec<u32>>>(&r), v);
     }
 
     #[test]
@@ -755,13 +788,13 @@ mod tests {
         ));
         let (buf, r) = some.calc_ref();
         assert!(buf.capacity() >= std::mem::size_of::<StringRef>());
-        assert_eq!(Option::<String>::from_ref(&r), some);
+        assert_eq!(own::<Option<String>>(&r), some);
 
         // None -> null ptr
         let none: Option<String> = None;
         let (_, r) = none.calc_ref();
         assert!(r.0.ptr.is_null());
-        assert_eq!(Option::<String>::from_ref(&r), none);
+        assert_eq!(own::<Option<String>>(&r), none);
 
         // Option of primitive is a simple wrapper
         let some = Some(42u64);
@@ -771,12 +804,12 @@ mod tests {
         ));
         let (buf, r) = some.calc_ref();
         assert!(buf.is_empty());
-        assert_eq!(Option::<u64>::from_ref(&r), some);
+        assert_eq!(own::<Option<u64>>(&r), some);
 
         let none: Option<u64> = None;
         let (_, r) = none.calc_ref();
         assert!(r.0.ptr.is_null());
-        assert_eq!(Option::<u64>::from_ref(&r), none);
+        assert_eq!(own::<Option<u64>>(&r), none);
     }
 
     #[test]
@@ -801,7 +834,7 @@ mod tests {
         let (buf, r) = t.calc_ref();
         assert!(buf.is_empty());
         assert_eq!(r.0, 1u32);
-        assert_eq!(String::from_ref(&r.1), "two");
+        assert_eq!(own::<String>(&r.1), "two");
     }
 
     #[test]
@@ -836,7 +869,7 @@ mod tests {
         assert!(buf.capacity() >= size);
         assert!(!ptr.is_null());
         let sr = unsafe { std::ptr::read_unaligned(ptr as *const StringRef) };
-        assert_eq!(String::from_ref(&sr), "hello");
+        assert_eq!(own::<String>(&sr), "hello");
         let n = unsafe {
             std::ptr::read_unaligned(ptr.add(std::mem::size_of::<StringRef>()) as *const u32)
         };

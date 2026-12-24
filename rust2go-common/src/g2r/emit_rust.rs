@@ -37,7 +37,7 @@ impl G2RTraitRepr {
                 let i = i as isize;
                 params.push(quote! {
                     let #p_name = _internal_params.offset(#i).read() as *const _;
-                    let #p_name = ::rust2go::FromRef::from_ref(unsafe { &*#p_name });
+                    let #p_name = unsafe { ::rust2go::FromRef::from_ref(&*#p_name) };
                 });
                 param_names.push(p.name.clone());
             }
@@ -187,9 +187,9 @@ mod tests {
                 #[no_mangle]
                 unsafe extern "C" fn c_G2RCall_demo_log(_internal_params: *const *const ()) {
                     let name = _internal_params.offset(0isize).read() as *const _;
-                    let name = ::rust2go::FromRef::from_ref(unsafe { &*name });
+                    let name = unsafe { ::rust2go::FromRef::from_ref(&*name) };
                     let age = _internal_params.offset(1isize).read() as *const _;
-                    let age = ::rust2go::FromRef::from_ref(unsafe { &*age });
+                    let age = unsafe { ::rust2go::FromRef::from_ref(&*age) };
                     <Self as G2RCall>::demo_log(name, age);
                 }
                 #[no_mangle]
@@ -198,7 +198,7 @@ mod tests {
                     _internal_params: *const *const ()
                 ) {
                     let age = _internal_params.offset(0isize).read() as *const _;
-                    let age = ::rust2go::FromRef::from_ref(unsafe { &*age });
+                    let age = unsafe { ::rust2go::FromRef::from_ref(&*age) };
                     let _internal_out = <Self as G2RCall>::demo_check(age);
                     let (_internal_buf, _internal_out_ref) = ::rust2go::ToRef::calc_ref(&_internal_out);
 

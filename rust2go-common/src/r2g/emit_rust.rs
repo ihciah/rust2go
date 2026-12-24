@@ -312,7 +312,7 @@ impl R2GFnRepr {
                 };
                 body = Some(quote! {
                     let value_ref = unsafe { &*(response_ptr as *const #resp_ref_ty) };
-                    let value: #ret = ::rust2go::FromRef::from_ref(value_ref);
+                    let value: #ret = unsafe { ::rust2go::FromRef::from_ref(value_ref) };
 
                     let _params = unsafe { Box::from_raw(desc.params_ptr as *mut (#(#reqs_ty,)*)) };
 
@@ -348,14 +348,14 @@ impl R2GFnRepr {
             (false, Some(ret)) => {
                 // #[no_mangle]
                 // unsafe extern "C" fn demo_check_cb(resp: *const binding::DemoResponseRef, slot: *const ()) {
-                //     *(slot as *mut Option<DemoResponse>) = Some(::rust2go::FromRef::from_ref(::std::mem::transmute(resp)));
+                //     unsafe { *(slot as *mut Option<DemoResponse>) = Some(::rust2go::FromRef::from_ref(::std::mem::transmute(resp))) };
                 // }
                 let resp_ref_ty = ret.to_rust_ref_assoc(Some(path_prefix));
                 Ok(quote! {
                     #[allow(clippy::useless_transmute, clippy::transmute_ptr_to_ref)]
                     #[no_mangle]
                     unsafe extern "C" fn #fn_name(resp: *const #resp_ref_ty, slot: *const ()) {
-                        *(slot as *mut Option<#ret>) = Some(::rust2go::FromRef::from_ref(::std::mem::transmute(resp)));
+                        unsafe { *(slot as *mut Option<#ret>) = Some(::rust2go::FromRef::from_ref(::std::mem::transmute(resp))) };
                     }
                 })
             }
@@ -365,7 +365,7 @@ impl R2GFnRepr {
                 //     resp: *const binding::DemoResponseRef,
                 //     slot: *const (),
                 // ) {
-                //     ::rust2go::SlotWriter::<DemoResponse>::from_ptr(slot).write(::rust2go::FromRef::from_ref(::std::mem::transmute(resp)));
+                //     unsafe { ::rust2go::SlotWriter::<DemoResponse>::from_ptr(slot).write(::rust2go::FromRef::from_ref(::std::mem::transmute(resp))) };
                 // }
                 let resp_ref_ty = ret.to_rust_ref_assoc(Some(path_prefix));
                 let func_param_types = self.params.iter().map(|p| &p.ty);
@@ -373,7 +373,7 @@ impl R2GFnRepr {
                     #[allow(clippy::useless_transmute, clippy::transmute_ptr_to_ref)]
                     #[no_mangle]
                     unsafe extern "C" fn #fn_name(resp: *const #resp_ref_ty, slot: *const ()) {
-                        ::rust2go::SlotWriter::<#ret, ((#(#func_param_types,)*), Vec<u8>)>::from_ptr(slot).write(::rust2go::FromRef::from_ref(::std::mem::transmute(resp)));
+                        unsafe { ::rust2go::SlotWriter::<#ret, ((#(#func_param_types,)*), Vec<u8>)>::from_ptr(slot).write(::rust2go::FromRef::from_ref(::std::mem::transmute(resp))) };
                     }
                 })
             }

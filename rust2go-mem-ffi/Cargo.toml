@@ -13,7 +13,6 @@ repository.workspace = true
 [dependencies]
 slab = "0.4"
 mem-ring = { workspace = true }
-rust2go-convert = { workspace = true }
 
 [dev-dependencies]
 monoio = { workspace = true }

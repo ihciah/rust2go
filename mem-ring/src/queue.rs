@@ -12,6 +12,9 @@ use std::{
 
 #[cfg(not(all(feature = "monoio", feature = "tpc")))]
 use parking_lot::Mutex;
+// Features cannot turn off a dependency, so Cargo would report it as unused.
+#[cfg(all(feature = "monoio", feature = "tpc"))]
+use parking_lot as _;
 #[cfg(not(all(feature = "monoio", feature = "tpc")))]
 use std::sync::Arc;
 

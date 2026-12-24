@@ -369,11 +369,7 @@ impl RawRsFile {
             .map(|seg| seg.ident.to_string())
             .collect();
 
-        if segments.len() == 2 && segments[0] == "rust2go" && segments[1] == "r2g_struct_tag" {
-            return true;
-        }
-
-        false
+        segments.len() == 2 && segments[0] == "rust2go" && segments[1] == "r2g_struct_tag"
     }
     fn go_struct_tag(attrs: &[Attribute]) -> Result<Vec<(String, String)>> {
         let mut hash_set = vec![];

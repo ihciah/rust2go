@@ -88,7 +88,7 @@ On the Golang side, the data it receives is referenced from Rust. The Rust side 
 
 On the Rust side, it is needed to ensure that the slot pointer of the callback ffi operation, and the user parameters are valid when the future drops. This is archieved by implementing an atomic slot structure and providing a `[drop_safe]` attribute to require user passing parameters with ownership.
 
-Note: Since golang may scan the stack, and when it meets peer pointer, it may panic. You should run the program with `GODEBUG=invalidptr=0,cgocheck=0` env to bypass it.
+Note: Since golang may scan the stack, and when it meets peer pointer, it may panic. You should run the program with `GODEBUG=invalidptr=0` env to bypass it. Versions up to 0.4.3 also need `cgocheck=0`.
 
 ## Toolchain Requirements
 

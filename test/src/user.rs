@@ -120,6 +120,12 @@ pub trait TestCall {
     fn get_balance(req: &BalanceRequest) -> BalanceResponse;
     #[drop_safe]
     async fn transfer(from: UserId, to: UserId) -> UserId;
+
+    #[cgo_callback]
+    fn cgo_login(req: &LoginRequest) -> LoginResponse;
+    #[cgo_callback]
+    #[drop_safe]
+    async fn cgo_add_friends(req: FriendsListRequest) -> FriendsListResponse;
 }
 
 /// Stateful g2r trait: all methods take `&self`, so the macro generates a

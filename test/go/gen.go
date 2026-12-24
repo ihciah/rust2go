@@ -107,6 +107,7 @@ import (
 	"unsafe"
 
 	"github.com/ihciah/rust2go/asmcall"
+	"github.com/ihciah/rust2go/cgocall"
 )
 
 var TestCallImpl TestCall
@@ -125,6 +126,8 @@ type TestCall interface {
 	preserve_struct_attrs_test(data *PreserveStructAttrsRequest) PreserveStructAttrsResponse
 	get_balance(req *BalanceRequest) BalanceResponse
 	transfer(from *uint64, to *uint64) uint64
+	cgo_login(req *LoginRequest) LoginResponse
+	cgo_add_friends(req *FriendsListRequest) FriendsListResponse
 }
 
 //export CTestCall_ping
@@ -273,6 +276,30 @@ func CTestCall_transfer(from C.uint64_t, to C.uint64_t, slot *C.void, cb *C.void
 		resp := TestCallImpl.transfer(&_new_from, &_new_to)
 		resp_ref, buffer := cvt_ref(cntC_uint64_t, refC_uint64_t)(&resp)
 		asmcall.CallFuncG0P2(unsafe.Pointer(cb), unsafe.Pointer(&resp_ref), unsafe.Pointer(slot))
+		runtime.KeepAlive(resp_ref)
+		runtime.KeepAlive(resp)
+		runtime.KeepAlive(buffer)
+	}()
+}
+
+//export CTestCall_cgo_login
+func CTestCall_cgo_login(req C.LoginRequestRef, slot *C.void, cb *C.void) {
+	_new_req := newLoginRequest(req)
+	resp := TestCallImpl.cgo_login(&_new_req)
+	resp_ref, buffer := cvt_ref(cntLoginResponse, refLoginResponse)(&resp)
+	cgocall.CallFuncG0P2(unsafe.Pointer(cb), unsafe.Pointer(&resp_ref), unsafe.Pointer(slot))
+	runtime.KeepAlive(resp_ref)
+	runtime.KeepAlive(resp)
+	runtime.KeepAlive(buffer)
+}
+
+//export CTestCall_cgo_add_friends
+func CTestCall_cgo_add_friends(req C.FriendsListRequestRef, slot *C.void, cb *C.void) {
+	_new_req := newFriendsListRequest(req)
+	go func() {
+		resp := TestCallImpl.cgo_add_friends(&_new_req)
+		resp_ref, buffer := cvt_ref(cntFriendsListResponse, refFriendsListResponse)(&resp)
+		cgocall.CallFuncG0P2(unsafe.Pointer(cb), unsafe.Pointer(&resp_ref), unsafe.Pointer(slot))
 		runtime.KeepAlive(resp_ref)
 		runtime.KeepAlive(resp)
 		runtime.KeepAlive(buffer)

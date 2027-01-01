@@ -40,4 +40,4 @@ rust2go-macro = { version = "0.5.0", path = "rust2go-macro" }
 monoio = { version = "0.2.4" }
 proc-macro2 = { version = "1" }
 quote = { version = "1" }
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }

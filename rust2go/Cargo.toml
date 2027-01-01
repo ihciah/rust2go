@@ -16,7 +16,7 @@ rust2go-macro = { workspace = true }
 rust2go-convert = { workspace = true }
 rust2go-gen = { workspace = true, optional = true }
 
-bindgen = { version = "0.72", optional = true }
+bindgen = { version = "0.73", optional = true }
 fs-set-times = { version = "0.20", optional = true }
 
 [features]

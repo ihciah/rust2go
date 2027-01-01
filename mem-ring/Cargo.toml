@@ -11,7 +11,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-parking_lot = "0.12"
+parking_lot = "0.13"
 libc = "0.2"
 
 # Monoio
